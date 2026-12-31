@@ -8,8 +8,11 @@ public enum PrinterStatus { Unknown, Ready, Printing, Warning, Error, Offline, P
 public enum ColorMode { Auto, Color, Mono }
 public enum Sides { Auto, OneSided, LongEdge, ShortEdge }
 public enum Quality { Draft, Normal, High }
-public enum Scaling { Auto, Fit, Actual }
-public enum HoldReason { None, Pin, Manual, Quota, ServerPaused, Release }
+/// <summary>Auto : taille reelle si le papier correspond, sinon ajuste. Fill : remplit la feuille, quitte a rogner.</summary>
+public enum Scaling { Auto, Fit, Actual, Fill }
+public enum PageOrientation { Auto, Portrait, Landscape }
+public enum Parity { All, Odd, Even }
+public enum HoldReason { None, Pin, Manual, Quota, ServerPaused, Release, Draft }
 public enum PartialPolicy { Ask, ReprintAll, Finish }
 
 public sealed record JobOptions
@@ -23,6 +26,70 @@ public sealed record JobOptions
     public string Media { get; set; } = "";
     /// <summary>Pages demandees, ex. "1-3,5". Vide = toutes.</summary>
     public string PageRanges { get; set; } = "";
+    public Parity Parity { get; set; } = Parity.All;
+    public bool Reverse { get; set; }
+    /// <summary>Copies assemblees : 1-2-3, 1-2-3. Sinon 1-1, 2-2, 3-3.</summary>
+    public bool Collate { get; set; } = true;
+
+    // Mise en page
+    public PageOrientation Orientation { get; set; } = PageOrientation.Auto;
+    /// <summary>1, 2, 4, 6, 9 ou 16.</summary>
+    public int PagesPerSheet { get; set; } = 1;
+    public bool PageBorder { get; set; }
+    public bool Booklet { get; set; }
+    /// <summary>Affiche : 2 = 2 x 2 feuilles, 3 = 3 x 3, 4 = 4 x 4.</summary>
+    public int Poster { get; set; } = 1;
+    /// <summary>0 = automatique, sinon 25 a 400.</summary>
+    public int ScalePercent { get; set; }
+    /// <summary>Marge minimale en mm, 0 = automatique.</summary>
+    public int MarginMm { get; set; }
+    public bool Mirror { get; set; }
+
+    // Ajouts
+    public string Watermark { get; set; } = "";
+    public bool PageNumbers { get; set; }
+    /// <summary>Nom, date et titre au bas de chaque page.</summary>
+    public bool Stamp { get; set; }
+    public bool InkSave { get; set; }
+
+    // Selon l'imprimante
+    /// <summary>Nom reseau du bac, vide = automatique.</summary>
+    public string Tray { get; set; } = "";
+    /// <summary>Nature du papier : stationery, photographic, photographic-glossy, cardstock, labels, envelope, transparency...</summary>
+    public string MediaType { get; set; } = "";
+    public bool Staple { get; set; }
+
+    /// <summary>Le serveur doit refaire la mise en page : le document ne peut pas etre transmis tel quel.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NeedsLayout => PagesPerSheet > 1 || Booklet || Poster > 1 || ScalePercent > 0 || MarginMm > 0 || Mirror || Watermark.Trim().Length > 0 || PageNumbers || Stamp || InkSave || Reverse || Parity != Parity.All || Orientation != PageOrientation.Auto || Scaling == Scaling.Fill;
+    /// <summary>Ce qui change le nombre de faces.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string LayoutKey => $"{NeedsLayout}|{PageRanges}|{Parity}|{PagesPerSheet}|{Booklet}|{Poster}|{Color == ColorMode.Mono}";
+
+    /// <summary>Remet dans des limites sures ce qui vient d'un appareil.</summary>
+    public void Clean()
+    {
+        Copies = Math.Clamp(Copies, 1, 999); if (PagesPerSheet is not (1 or 2 or 4 or 6 or 9 or 16)) PagesPerSheet = 1; Poster = Math.Clamp(Poster, 1, 4); ScalePercent = ScalePercent <= 0 ? 0 : Math.Clamp(ScalePercent, 25, 400); MarginMm = Math.Clamp(MarginMm, 0, 40);
+        if (Booklet) { PagesPerSheet = 1; Poster = 1; Sides = Sides.ShortEdge; } if (Poster > 1) { PagesPerSheet = 1; Sides = Sides.OneSided; }
+        Watermark = Short(Watermark, 40); Tray = Short(Tray, 60); MediaType = Short(MediaType, 60); PageRanges = Short(PageRanges, 200);
+    }
+    static string Short(string? s, int n) => new string((s ?? "").Where(c => !char.IsControl(c)).Take(n).ToArray()).Trim();
+}
+
+public sealed record Named(string Id, string Label);
+
+/// <summary>Reglages enregistres sous un nom, proposes a tous.</summary>
+public sealed record Preset
+{
+    public string Name { get; set; } = "";
+    public JobOptions Options { get; set; } = new();
+    public static List<Preset> Defaults() =>
+    [
+        new() { Name = "Économique", Options = new() { PagesPerSheet = 2, Sides = Sides.LongEdge, Color = ColorMode.Mono, Quality = Quality.Draft, InkSave = true } },
+        new() { Name = "Livret", Options = new() { Booklet = true, Sides = Sides.ShortEdge } },
+        new() { Name = "Photo", Options = new() { Quality = Quality.High, Scaling = Scaling.Fill, MediaType = "photographic" } },
+        new() { Name = "Affiche 2 x 2", Options = new() { Poster = 2 } },
+    ];
 }
 
 public sealed record Supply(string Name, string Color, int Level);
@@ -44,6 +111,20 @@ public sealed record PrinterCaps
     public string RasterBack { get; set; } = "normal";
     public List<int> Resolutions { get; set; } = [];
     public bool SupportsCreateJob { get; set; }
+    public List<Named> Trays { get; set; } = [];
+    public List<Named> MediaTypes { get; set; } = [];
+    public bool Staple { get; set; }
+}
+
+public static class FileKind
+{
+    /// <summary>Les applications nomment leurs impressions "Microsoft Word - rapport.docx" : on retrouve le type d'origine.</summary>
+    public static string Of(string name, string format)
+    {
+        var n = name.ToLowerInvariant(); bool E(params string[] x) => x.Any(e => n.EndsWith(e) || n.Contains(e + " "));
+        if (n.StartsWith("microsoft word") || E(".doc", ".docx", ".odt", ".rtf")) return "word"; if (n.StartsWith("microsoft excel") || E(".xls", ".xlsx", ".ods", ".csv")) return "excel"; if (n.StartsWith("microsoft powerpoint") || n.StartsWith("powerpoint") || E(".ppt", ".pptx", ".odp")) return "powerpoint";
+        if (format.StartsWith("image/") && format is not ("image/urf" or "image/pwg-raster") || E(".jpg", ".jpeg", ".png", ".heic", ".gif", ".bmp", ".tif", ".tiff")) return "image"; if (E(".pdf") || format == "application/pdf") return "pdf"; return format == "text/plain" || E(".txt") ? "text" : "page";
+    }
 }
 
 /// <summary>Imprimante ajoutee par la personne (configuration enregistree).</summary>
@@ -156,6 +237,8 @@ public sealed record Job
     public string PrinterName { get; set; } = "";
     public string ChoiceText { get; set; } = "";
     public string Format { get; set; } = "";
+    /// <summary>pdf, word, excel, powerpoint, image, text, page : pour l'icone.</summary>
+    public string Kind { get; set; } = "page";
     public string File { get; set; } = "";
     public long Size { get; set; }
     public JobOptions Options { get; set; } = new();
@@ -220,6 +303,7 @@ public sealed record Settings
     public bool UseVirtualInterfaces { get; set; }
 
     public List<PrinterGroup> Groups { get; set; } = [];
+    public List<Preset> Presets { get; set; } = Preset.Defaults();
 
     // Choix automatique
     /// <summary>Chacun son tour : cent pages d'une personne ne bloquent pas les autres.</summary>
@@ -339,7 +423,8 @@ public sealed record DiagnosticItem
     public string FixLabel { get; set; } = "";
 }
 
-public sealed record NetworkAddress(string Interface, string Description, string Address, string Mask, bool Used, bool Virtual);
+/// <summary>Kind : "Wi-Fi", "Câble" ou "Virtuelle". Main : l'adresse a donner aux autres.</summary>
+public sealed record NetworkAddress(string Interface, string Description, string Address, string Mask, bool Used, bool Virtual, int Index = 0, string Kind = "", string Gateway = "", List<string>? Dns = null, bool Automatic = true, bool Main = false);
 
 public sealed record ServerInfo
 {
@@ -404,11 +489,15 @@ public sealed record JobAction
     public string? PrinterId { get; set; }
     public int? Value { get; set; }
     public JobOptions? Options { get; set; }
+    // Pour "start" : lancer un document prepare avec son apercu.
+    public string? Pin { get; set; }
+    public DateTime? At { get; set; }
+    public string? User { get; set; }
 }
 
 public sealed record AddPrinterRequest(List<string> Keys);
 public sealed record AddByAddressRequest(string Address, string? Name);
-public sealed record SubmitFileRequest(string Path, string Target, JobOptions Options, string? Pin, string User);
+public sealed record SubmitFileRequest(string Path, string Target, JobOptions Options, string? Pin, string User, bool Draft = false);
 /// <summary>Sauvegarde des reglages (pas des documents).</summary>
 public sealed record Backup
 {

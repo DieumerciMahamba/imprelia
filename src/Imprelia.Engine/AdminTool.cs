@@ -1,3 +1,4 @@
+using Imprelia;
 using System.Diagnostics;
 
 /// <summary>
@@ -14,12 +15,16 @@ static class AdminTool
         using var p = Process.Start(i)!; var err = p.StandardError.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) Console.Error.WriteLine(err.Trim()); return p.ExitCode;
     }
 
+    static int Say(string? err) { if (err is not null) Console.Error.WriteLine(err); return err is null ? 0 : 1; }
+
     public static int Run(string[] a)
     {
         switch (a)
         {
             case ["firewall"]:
                 return Ps("Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name 'Imprelia-TCP' -DisplayName 'Imprelia' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol TCP -Profile Any -RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 | Out-Null; New-NetFirewallRule -Name 'Imprelia-UDP' -DisplayName 'Imprelia (découverte)' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol UDP -LocalPort 5353 -Profile Any -RemoteAddress LocalSubnet | Out-Null", ("IMP_EXE", Environment.ProcessPath!));
+            case ["ip-auto", var idx] when int.TryParse(idx, out var i1): return Say(FixedAddress.Apply(new(i1, true)).GetAwaiter().GetResult());
+            case ["ip-fix", var idx, var ip, var mask, var gw, var dns] when int.TryParse(idx, out var i2): return Say(FixedAddress.Apply(new(i2, false, ip, mask, gw, dns.Split(','))).GetAwaiter().GetResult());
             case ["spooler"]: return Ps("Restart-Service Spooler -Force");
             case ["service-start"]: return Ps("Start-Service Imprelia");
             case ["service-restart"]: return Ps("Restart-Service Imprelia -Force");

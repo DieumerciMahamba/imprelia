@@ -14,8 +14,8 @@ static class IppPrinter
         using var client = new IppClient(t.Target, TimeSpan.FromHours(2));
         var f = t.Caps.Formats;
         var duplex = t.Sides is Sides.LongEdge or Sides.ShortEdge;
-        var nativeCopies = t.StartPage == 1 && t.Caps.MaxCopies >= t.Options.Copies;
-        var plain = t.StartPage == 1 && t.Options.PageRanges.Trim().Length == 0 && t.Options.Scaling == Scaling.Auto && nativeCopies;
+        var nativeCopies = t.StartPage == 1 && t.Caps.MaxCopies >= t.Options.Copies && (t.Options.Collate || t.Options.Copies == 1);
+        var plain = t.StartPage == 1 && t.Options.PageRanges.Trim().Length == 0 && t.Options.Scaling == Scaling.Auto && !t.Options.NeedsLayout && nativeCopies;
         string format, file; var sent = t.Pages; var temp = false;
         if (plain && t.Format == DocumentFormats.Pdf && f.Contains(DocumentFormats.Pdf)) (format, file) = (t.Format, t.Document);
         else
@@ -75,7 +75,14 @@ static class IppPrinter
             var g = m.Group(Tag.Job);
             if (copies > 1) g.Add("copies", Tag.Integer, copies);
             g.Add("sides", Tag.Keyword, !duplex ? "one-sided" : t.Sides == Sides.ShortEdge ? "two-sided-short-edge" : "two-sided-long-edge");
-            g.Add("media", Tag.Keyword, t.MediaName);
+            var tray = t.Options.Tray.Length > 0 && t.Caps.Trays.Any(x => x.Id == t.Options.Tray) ? t.Options.Tray : ""; var kind = t.Options.MediaType.Length > 0 && t.Caps.MediaTypes.Any(x => x.Id == t.Options.MediaType) ? t.Options.MediaType : "";
+            if ((tray.Length > 0 || kind.Length > 0) && Media.Find(t.MediaName) is { } sz)
+            {
+                var col = new IppCol().Add("media-size", Tag.BeginCollection, new IppCol().Add("x-dimension", Tag.Integer, (int)Math.Round(sz.WidthMm * 100)).Add("y-dimension", Tag.Integer, (int)Math.Round(sz.HeightMm * 100)));
+                if (tray.Length > 0) col.Add("media-source", Tag.Keyword, tray); if (kind.Length > 0) col.Add("media-type", Tag.Keyword, kind); g.Add("media-col", Tag.BeginCollection, col);
+            }
+            else g.Add("media", Tag.Keyword, t.MediaName);
+            if (t.Options.Staple && t.Caps.Staple) g.Add("finishings", Tag.Enum, 4);
             g.Add("print-color-mode", Tag.Keyword, t.Color ? "color" : "monochrome");
             g.Add("print-quality", Tag.Enum, t.Options.Quality switch { Quality.Draft => 3, Quality.High => 5, _ => 4 });
         }

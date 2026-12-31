@@ -65,6 +65,7 @@ public static class WorkerProgram
             {
                 case "probe": Emit(new WorkerEvent { T = "caps", Caps = Winspool.Probe(task.Target) }); break;
                 case "analyze": Analyze(task); break;
+                case "preview": Preview(task); break;
                 case "print": Print(task); break;
                 default: throw new ArgumentException(task.Kind);
             }
@@ -112,12 +113,28 @@ public static class WorkerProgram
         }
         if (n == 0) throw new DocumentException("Le document ne contient aucune page.");
         if (n > 300 && color > 0 && !mono) color = Math.Max(color, (int)((long)color * n / 300));
-        if (IsPhoto(t.Format)) (w, h) = (0, 0);
+        if (IsPhoto(t.Format) && !t.Options.NeedsLayout) (w, h) = (0, 0);
         Emit(new WorkerEvent { T = "info", Pages = n, ColorPages = color, W = w, H = h, Preview = preview });
     }
 
+    static void Preview(WorkerTask t)
+    {
+        using var doc = Open(t); var keep = PageRanges.Filter(t.Options.NeedsLayout ? "" : t.Options.PageRanges); int n = 0, kept = 0;
+        foreach (var p in doc.Pages())
+        {
+            if (!keep(++n) || ++kept < t.StartPage) continue; Bitmap b;
+            if (IsPhoto(t.Format) && !t.Options.NeedsLayout) { var m = Media.Find(t.Options.Media) ?? Media.All[0]; b = Images.Compose(p, m.WidthMm, m.HeightMm, 4.3, 96, t.Options.Scaling, !t.Color, true); }
+            else { var k = 1100 / Math.Max(p.WidthMm, p.HeightMm); b = p.Render(Math.Max(1, (int)(p.WidthMm * k)), Math.Max(1, (int)(p.HeightMm * k))); if (!t.Color) Images.ToGray(b); }
+            using (b) b.Save(t.OutputFile + ".tmp", ImageFormat.Png); File.Move(t.OutputFile + ".tmp", t.OutputFile, true); return;
+        }
+    }
+
     static bool IsPhoto(string f) => f.StartsWith("image/") && f is not (DocumentFormats.Urf or DocumentFormats.Pwg);
-    static IDocument Open(WorkerTask t) => t.Format == TestPage.Format ? new TestPage(t.Document) : DocumentFormats.Open(t.Document, t.Format);
+    static IDocument Open(WorkerTask t)
+    {
+        if (t.Format == TestPage.Format) return new TestPage(t.Document); var d = DocumentFormats.Open(t.Document, t.Format); if (!t.Options.NeedsLayout || t.Caps.RollWidthMm > 0) return d;
+        var o = t.Options with { }; if (o.Media.Length == 0 && t.Kind == "print" && (o.PagesPerSheet > 1 || o.Booklet || o.Poster > 1)) o.Media = t.MediaName; return new LayoutDocument(d, t.Format, o, IsPhoto(t.Format), t.Title.Split(" [IMP-")[0], t.User, t.Folder);
+    }
 
     // ---------------------------------------------------------------- impression
     static void Print(WorkerTask t)
@@ -126,10 +143,24 @@ public static class WorkerProgram
         else IppPrinter.Print(t).GetAwaiter().GetResult();
     }
 
+    /// <summary>Copies non assemblees : chaque feuille est repetee avant de passer a la suivante.</summary>
+    static IEnumerable<Bitmap> Loose(IEnumerable<Bitmap> faces, int repeat, bool duplex)
+    {
+        var sheet = new List<Bitmap>(); var per = duplex ? 2 : 1;
+        IEnumerable<Bitmap> Out() { if (duplex && sheet.Count == 1) { var b = new Bitmap(sheet[0].Width, sheet[0].Height, PixelFormat.Format24bppRgb); using (var g = Graphics.FromImage(b)) g.Clear(Color.White); sheet.Add(b); } for (var c = 0; c < repeat; c++) foreach (var f in sheet) yield return c == repeat - 1 ? f : (Bitmap)f.Clone(); sheet.Clear(); }
+        foreach (var f in faces) { sheet.Add(f); if (sheet.Count == per) foreach (var x in Out()) yield return x; }
+        if (sheet.Count > 0) foreach (var x in Out()) yield return x;
+    }
+
     /// <summary>Feuilles composees, dans l'ordre, avec copies repetees si l'imprimante ne sait pas le faire.</summary>
     internal static IEnumerable<Bitmap> Sheets(WorkerTask t, double paperW, double paperH, double margin, int dpi, int repeat, bool duplex)
     {
-        var keep = PageRanges.Filter(t.Options.PageRanges);
+        var keep = PageRanges.Filter(t.Options.NeedsLayout && t.Caps.RollWidthMm == 0 ? "" : t.Options.PageRanges); var loose = repeat > 1 && !t.Options.Collate;
+        if (loose)
+        {
+            foreach (var s in Loose(Sheets(t, paperW, paperH, margin, dpi, 1, duplex), repeat, duplex)) yield return s;
+            yield break;
+        }
         for (var c = 0; c < repeat; c++)
         {
             using var doc = Open(t);
@@ -140,7 +171,7 @@ public static class WorkerProgram
                 if (!keep(n)) continue;
                 if (++kept < t.StartPage) continue;
                 produced++;
-                yield return Images.Compose(p, paperW, paperH, margin, dpi, t.Options.Scaling, !t.Color, IsPhoto(t.Format));
+                yield return Images.Compose(p, paperW, paperH, margin, dpi, t.Options.NeedsLayout && t.Options.Scaling == Scaling.Fill ? Scaling.Actual : t.Options.NeedsLayout && t.Options.ScalePercent > 0 ? Scaling.Actual : t.Options.Scaling, !t.Color, IsPhoto(t.Format) && !t.Options.NeedsLayout);
             }
             if (produced == 0) throw new DocumentException("Aucune des pages demandées n'existe dans ce document.");
             // Recto verso : la copie suivante commence sur une feuille neuve.

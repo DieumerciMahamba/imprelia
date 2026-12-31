@@ -40,12 +40,14 @@ static unsafe class GdiPrinter
             if (best.w > 0) dm.Paper(best.id); else if (media.WindowsPaper > 0) dm.Paper((short)media.WindowsPaper);
             dm.Duplex(duplex ? t.Sides : Sides.OneSided);
             if (t.Caps.Color) dm.Color(t.Color);
+            if (t.Options.Tray.Length > 0 && t.Caps.Trays.Any(x => x.Id == t.Options.Tray) && short.TryParse(t.Options.Tray, out var bin)) dm.Tray(bin);
+            if (t.Options.MediaType.Length > 0 && Winspool.DriverMediaType(t.Target, info.Port, t.Options.MediaType) is { } mt) dm.MediaType(mt);
             if (t.Options.Quality != Quality.Normal) dm.QualityLevel((short)(t.Options.Quality == Quality.Draft ? -1 : -4));
         }
         var repeat = 1;
         if (t.Options.Copies > 1)
         {
-            if (!roll && t.StartPage == 1 && t.Caps.MaxCopies >= t.Options.Copies) { dm.Copies(t.Options.Copies); dm.Collate(); }
+            if (!roll && t.StartPage == 1 && t.Caps.MaxCopies >= t.Options.Copies && t.Options.Collate) { dm.Copies(t.Options.Copies); dm.Collate(); }
             else repeat = t.Options.Copies;
         }
         dm.Validate();

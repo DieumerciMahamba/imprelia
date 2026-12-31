@@ -71,7 +71,7 @@ public sealed class AdminApi(PrintServer server, PublicSite site)
                 case ("PUT", ["settings"]):
                 {
                     var s = await Body<Settings>(); var o = server.Settings;
-                    if (remote is not null) { s = o with { Groups = s.Groups, FairQueue = s.FairQueue, Failover = s.Failover, FailoverForChosenPrinter = s.FailoverForChosenPrinter, FailoverDelaySeconds = s.FailoverDelaySeconds, PartialPolicy = s.PartialPolicy, DetectMono = s.DetectMono, AllowColorDowngrade = s.AllowColorDowngrade, AllowDuplexDowngrade = s.AllowDuplexDowngrade, DefaultMedia = s.DefaultMedia, ServerPaused = s.ServerPaused, Currency = s.Currency, CostMono = s.CostMono, CostColor = s.CostColor, MonthlyQuota = s.MonthlyQuota, MaxPagesPerJob = s.MaxPagesPerJob, NewWebAccessCode = null }; server.Log("info", "gestion", $"Réglages modifiés par {remote.Name}."); }
+                    if (remote is not null) { s = o with { Groups = s.Groups, Presets = s.Presets, FairQueue = s.FairQueue, Failover = s.Failover, FailoverForChosenPrinter = s.FailoverForChosenPrinter, FailoverDelaySeconds = s.FailoverDelaySeconds, PartialPolicy = s.PartialPolicy, DetectMono = s.DetectMono, AllowColorDowngrade = s.AllowColorDowngrade, AllowDuplexDowngrade = s.AllowDuplexDowngrade, DefaultMedia = s.DefaultMedia, ServerPaused = s.ServerPaused, Currency = s.Currency, CostMono = s.CostMono, CostColor = s.CostColor, MonthlyQuota = s.MonthlyQuota, MaxPagesPerJob = s.MaxPagesPerJob, NewWebAccessCode = null }; server.Log("info", "gestion", $"Réglages modifiés par {remote.Name}."); }
                     else if (s.WebAccessCodeHash == "oui") s.WebAccessCodeHash = o.WebAccessCodeHash;
                     if (s.WatchFolderEnabled && s.WatchFolder != server.Settings.WatchFolder) AsCaller(c, () => { if (Files.WhyNotShare(s.WatchFolder) is { } w) throw new RefusedException(w); Directory.EnumerateFileSystemEntries(s.WatchFolder).Any(); });
                     server.UpdateSettings(s); await site.Apply(); await Reply(ok); return;
@@ -105,13 +105,14 @@ public sealed class AdminApi(PrintServer server, PublicSite site)
                 case ("POST", ["jobs", var id]):
                 {
                     var a = await Body<JobAction>(); var n = long.Parse(id); var j = server.Find(n) ?? throw new RefusedException("Document introuvable.");
-                    if (remote is not null) { if (j.HasPin && a.Action is not "cancel") throw new RefusedException("Ce document est protégé par un code : seule la personne qui l'a envoyé peut le retirer."); server.Log("info", "gestion", $"Document {n} : {ActionName(a.Action)} par {remote.Name}.", n); }
+                    if (remote is not null) { if (j.HasPin && a.Action is not "cancel" || j.Hold == HoldReason.Draft) throw new RefusedException("Ce document est protégé par un code : seule la personne qui l'a envoyé peut le retirer."); server.Log("info", "gestion", $"Document {n} : {ActionName(a.Action)} par {remote.Name}.", n); }
                     server.Act(n, a); await Reply(ok); return; }
+                case ("GET", ["jobs", var id, "preview"]) when int.TryParse(q["page"], out var pg): { if (await server.PreviewPage(long.Parse(id), pg, ct) is not { } face) { c.Response.StatusCode = 404; return; } c.Response.ContentType = "image/png"; await c.Response.Body.WriteAsync(face, ct); return; }
                 case ("GET", ["jobs", var id, "preview"]): { var j = server.Find(long.Parse(id)); if (j is null || j.HasPin || server.Preview(j.Id) is not { } png) { c.Response.StatusCode = 404; return; } c.Response.ContentType = "image/png"; await c.Response.Body.WriteAsync(png, ct); return; }
                 case ("GET", ["jobs", var id, "log"]): await Reply(st.ReadLog(100, 0, null, long.Parse(id))); return;
                 case ("POST", ["submit"]):
                 {
-                    var name = q["name"].ToString(); var r = Json.Read<SubmitFileRequest>(q["request"].ToString()); var j = server.Create(name, r.User, "pc", "", r.Target, r.Options, r.Pin); await server.Receive(j.Id, c.Request.Body, ct); await Reply(new ApiResult(true, "Document envoyé.", j.Id)); return;
+                    var name = q["name"].ToString(); var r = Json.Read<SubmitFileRequest>(q["request"].ToString()); var j = server.Create(name, r.User, "pc", "", r.Target, r.Options, r.Pin, hold: r.Draft ? HoldReason.Draft : HoldReason.None); await server.Receive(j.Id, c.Request.Body, ct); await Reply(new ApiResult(true, "Document envoyé.", j.Id)); return;
                 }
                 case ("GET", ["history"]): await Reply(Hist(st.History(int.TryParse(q["limit"], out var lim) ? lim : 200, long.TryParse(q["before"], out var bf) ? bf : 0, q["search"], Enum.TryParse<JobState>(q["state"], true, out var js) ? js : null), remote is not null)); return;
                 case ("GET", ["history.csv"]):

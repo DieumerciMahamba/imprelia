@@ -131,6 +131,7 @@ public static unsafe class Winspool
         var info = Printers().FirstOrDefault(p => p.Name == name) ?? throw new IOException("Imprimante introuvable dans Windows.");
         int Cap(short c) => DeviceCapabilitiesW(name, info.Port, c, null, 0);
         var caps = new PrinterCaps { Model = info.Driver, Color = Cap(32) == 1, Duplex = Cap(7) == 1, MaxCopies = Math.Max(1, Cap(18)), Ppm = Math.Max(0, Cap(31)) };
+        caps.Trays = List(name, info.Port, 6, 2, 12, 24).Where(x => x.name.Length > 0).Select(x => new Named(x.id.ToString(), x.name)).ToList(); caps.MediaTypes = List(name, info.Port, 35, 4, 34, 64).Where(x => x.name.Length > 0).Select(x => new Named(x.id.ToString(), x.name)).ToList();
         var papers = Papers(name, info.Port);
         foreach (var (_, w, h, _) in papers)
         {
@@ -152,6 +153,21 @@ public static unsafe class Winspool
         using var dm = DevMode.Default(name);
         if (dm is not null && dm.PaperSize is var ps && papers.FirstOrDefault(p => p.id == ps) is { w: > 0 } dp && Media.Match(dp.w, dp.h) is { } def) caps.DefaultMedia = def.Pwg;
         return caps;
+    }
+
+    static List<(int id, string name)> List(string name, string? port, short ids, int idSize, short names, int chars)
+    {
+        var n = DeviceCapabilitiesW(name, port, ids, null, 0); var l = new List<(int, string)>(); if (n is <= 0 or > 300) return l; var i = new byte[n * idSize]; var t = new byte[n * chars * 2];
+        fixed (byte* a = i, b = t) { if (DeviceCapabilitiesW(name, port, ids, a, 0) <= 0 || DeviceCapabilitiesW(name, port, names, b, 0) <= 0) return l; for (var k = 0; k < n; k++) l.Add((idSize == 2 ? *(short*)(a + k * 2) : *(int*)(a + k * 4), Encoding.Unicode.GetString(t, k * chars * 2, chars * 2).Split('\0')[0].Trim())); }
+        return l;
+    }
+
+    /// <summary>Nature de papier demandee par un nom reseau ou par le numero du pilote.</summary>
+    public static int? DriverMediaType(string printer, string? port, string want)
+    {
+        var l = List(printer, port, 35, 4, 34, 64); if (int.TryParse(want, out var id)) return l.Any(x => x.id == id) ? id : null;
+        string[] words = want switch { "photographic-glossy" => ["glossy", "brillant", "glac"], "photographic" => ["photo"], "cardstock" => ["card", "cart", "épais", "thick"], "labels" => ["label", "étiquette"], "envelope" => ["envelop"], "transparency" => ["transpar"], "stationery" => ["plain", "ordinaire", "normal"], _ => [] };
+        return l.Where(x => words.Any(w => x.name.Contains(w, StringComparison.OrdinalIgnoreCase))).Select(x => (int?)x.id).FirstOrDefault();
     }
 
     public static List<(short id, double w, double h, string name)> Papers(string name, string? port)
@@ -197,6 +213,8 @@ public sealed unsafe class DevMode : IDisposable
     void Set(int off, short v, uint flag) { *(short*)(P + off) = v; Fields |= flag; }
     public void Portrait() => Set(76, 1, 1);
     public void Paper(short id) { Set(78, id, 2); Fields &= ~(4u | 8u | 0x10000u); }
+    public void Tray(short id) => Set(88, id, 0x200);
+    public void MediaType(int id) { *(int*)(P + 196) = id; Fields |= 0x02000000; }
     public void Copies(int n) => Set(86, (short)n, 0x100);
     public void Collate() => Set(100, 1, 0x8000);
     public void QualityLevel(short v) => Set(90, v, 0x400);

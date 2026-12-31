@@ -132,6 +132,9 @@ public static class Router
         if (!needColor && p.CanColor) v -= 12;
         var photo = j.PageWidthMm == 0 && needColor;
         if (p.Role == "photo") v += photo || j.Options.Quality == Quality.High ? 25 : -25;
+        if (j.Options.Tray.Length > 0) v += p.Caps.Trays.Any(t => t.Id == j.Options.Tray) ? 30 : -30;
+        if (j.Options.Staple) v += p.Caps.Staple ? 30 : 0;
+        if (j.Options.MediaType.StartsWith("photo") && p.Role == "photo") v += 30;
         if (p.Role == "brouillon") v += j.Options.Quality == Quality.Draft ? 25 : j.Options.Quality == Quality.High ? -30 : -3;
         if (j.Options.Quality == Quality.High && p.Caps.MaxDpi >= 1200) v += 8;
         v += Math.Min(15, p.Caps.Ppm / 3.0) * (j.Impressions > 10 ? 1.5 : 0.7);

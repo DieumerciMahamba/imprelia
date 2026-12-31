@@ -33,7 +33,7 @@ public static class WorkerHost
         await File.WriteAllTextAsync(file, Json.Write(task), ct);
         Child p0;
         try { p0 = await Take(file); } catch (Exception e) { return new WorkerResult(false, "printer", $"Lancement impossible : {e.Message}", null); }
-        var child = p0; var p = child.P; var reuse = false;
+        var child = p0; var p = child.P; Trace?.Invoke($"{DateTime.Now:ss.fff} {p.Id} recoit {task.Kind}"); var reuse = false;
         WorkerEvent? last = null, fail = null, end = null;
         try
         {
@@ -48,6 +48,7 @@ public static class WorkerHost
                 try { e = Json.Read<WorkerEvent>(line); } catch (System.Text.Json.JsonException) { continue; } // texte ecrit par un pilote
                 if (e is null) continue;
                 if (e.T == "end") { end = e; break; }
+                Trace?.Invoke($"{DateTime.Now:ss.fff} {p.Id} {task.Kind} {line[..Math.Min(line.Length, 90)]}");
                 last = e; if (e.T == "fail") fail = e; else on(e);
             }
             // Un processus qui a charge un pilote est jete : les pilotes laissent souvent des restes en memoire.
@@ -65,19 +66,21 @@ public static class WorkerHost
     /// <summary>Processus gardes prets d'avance : un document part sans attendre le lancement d'un programme.</summary>
     public static int Spares { get; set; } = 2;
 
+    /// <summary>Tests : suit la vie des processus.</summary>
+    public static Action<string>? Trace;
     static Child Launch()
     {
         var p = new Process { StartInfo = new ProcessStartInfo(Executable, ["worker", "-"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false), WorkingDirectory = AppContext.BaseDirectory } };
         p.Start(); Interlocked.Increment(ref _alive); AssignProcessToJobObject(Fence, p.Handle); try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
         // Windows lit ces canaux de facon bloquante : un fil dedie par processus, jamais ceux qui servent le reseau.
         var c = new Child(p, System.Threading.Channels.Channel.CreateUnbounded<string>());
-        new Thread(() => { try { while (p.StandardOutput.ReadLine() is { } l) c.Lines.Writer.TryWrite(l); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } c.Lines.Writer.TryComplete(); Interlocked.Decrement(ref _alive); try { p.WaitForExit(5000); } catch { } }, 256 * 1024) { IsBackground = true, Name = "Impression" }.Start();
+        new Thread(() => { try { while (p.StandardOutput.ReadLine() is { } l) c.Lines.Writer.TryWrite(l); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } c.Lines.Writer.TryComplete(); Interlocked.Decrement(ref _alive); try { p.WaitForExit(5000); } catch { } if (Trace is { } tr) try { tr($"{DateTime.Now:ss.fff} fin {p.Id} code {(p.HasExited ? p.ExitCode.ToString("X") : "?")}"); } catch { } }, 256 * 1024) { IsBackground = true, Name = "Impression" }.Start();
         return c;
     }
 
     static async Task<Child> Take(string file)
     {
-        Child? got = null;
+        Child? got = null; Volatile.Write(ref _busyAt, Environment.TickCount64); GC.KeepAlive(Trim);
         while (Ready.TryPop(out var rc)) {
             var r = rc.P;
             if (Ready.Count > 12) { try { r.StandardInput.Close(); } catch (IOException) { } continue; }
@@ -91,6 +94,10 @@ public static class WorkerHost
         if (Interlocked.Exchange(ref _warming, 1) == 1) return;
         _ = Task.Run(() => { try { while (Ready.Count < Spares && Volatile.Read(ref _alive) < 8) Ready.Push(Launch()); } catch { } finally { Interlocked.Exchange(ref _warming, 0); } });
     }
+
+    /// <summary>Apres un moment calme, ne garde que les processus utiles : la memoire est rendue au PC.</summary>
+    static readonly Timer Trim = new(_ => { while (Ready.Count > Spares && Environment.TickCount64 - Volatile.Read(ref _busyAt) > 30_000 && Ready.TryPop(out var c)) try { c.P.StandardInput.Close(); } catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { } }, null, 15_000, 15_000);
+    static long _busyAt;
 
     static void Kill(Child c) { try { c.P.Kill(true); c.P.WaitForExit(3000); } catch { } }
 }

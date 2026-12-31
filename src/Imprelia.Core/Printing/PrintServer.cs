@@ -150,7 +150,7 @@ public sealed class PrintServer : IAsyncDisposable
         {
             Version = typeof(PrintServer).Assembly.GetName().Version?.ToString(3) ?? "", Machine = Environment.MachineName, HostName = Mdns.Host, Started = Started, AsService = AsService, DataFolder = Store.Folder, IppPort = IppPort, WebPort = WebPort,
             WebUrl = $"http://{ip}:{WebPort}", WebUrlFriendly = $"http://{Mdns.Host}:{WebPort}", Announcing = Mdns.Running && Settings.AnnounceOnNetwork, MemoryMb = Me.WorkingSet64 / 1048576, FreeDiskGb = free, PortProblem = PortProblem, ManageUrl = h.Item1 > 0 ? $"https://{ip}:{h.Item1}" : "", Fingerprint = h.Item2,
-            Addresses = Interfaces.All().Select(i => new NetworkAddress(i.Name, i.Description, i.Address.ToString(), i.Mask.ToString(), used.Contains(i.Address.ToString()), i.Virtual)).ToList()
+            Addresses = Interfaces.All().Select(i => new NetworkAddress(i.Name, i.Description, i.Address.ToString(), i.Mask.ToString(), used.Contains(i.Address.ToString()), i.Virtual, i.Index, i.Virtual ? "Virtuelle" : i.Kind, i.Gateway, i.Dns, i.Automatic, i.Address.ToString() == ip)).OrderByDescending(a => a.Main).ThenBy(a => a.Virtual).ToList()
         };
     }
 
@@ -209,11 +209,8 @@ public sealed class PrintServer : IAsyncDisposable
         if (target.Length > 0 && group is null && Printers.Get(target) is null) throw new RefusedException("Cette imprimante n'existe pas sur le serveur.");
         if (!PageRanges.IsValid(options.PageRanges)) throw new RefusedException("Les pages demandées sont mal écrites. Exemple : 1-3, 5.");
         if (options.Media.Length > 0 && Media.Find(options.Media) is null) options.Media = "";
-        options.Copies = Math.Clamp(options.Copies, 1, 999);
-        if (group is not null)
-        {
-            if (group.ForceMono) options.Color = ColorMode.Mono; if (group.ForceDuplex && options.Sides is Sides.Auto or Sides.OneSided) options.Sides = Sides.LongEdge; if (group.Quality is { } gq) options.Quality = gq; if (group.Release && hold == HoldReason.None) hold = HoldReason.Release;
-        }
+        options.Clean();
+        Apply(group, options); if (group is { Release: true } && hold == HoldReason.None) hold = HoldReason.Release;
         var j = new Job
         {
             Uuid = Guid.NewGuid().ToString("N"), Name = Clean(name, 120, "Document"), User = Clean(user, 60, "Invité"), Source = source, SourceAddress = address, Target = target, Options = options, State = JobState.Receiving, StateText = "Réception",
@@ -224,6 +221,8 @@ public sealed class PrintServer : IAsyncDisposable
         Directory.CreateDirectory(FolderOf(j.Id)); Touch();
         return Clone(j);
     }
+
+    static void Apply(PrinterGroup? g, JobOptions o) { if (g is null) return; if (g.ForceMono) o.Color = ColorMode.Mono; if (g.ForceDuplex && o.Sides is Sides.Auto or Sides.OneSided) o.Sides = Sides.LongEdge; if (g.Quality is { } q) o.Quality = q; }
 
     static string Clean(string s, int max, string empty) { s = new string((s ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim(); return s.Length == 0 ? empty : s.Length > max ? s[..max] : s; }
 
@@ -254,7 +253,7 @@ public sealed class PrintServer : IAsyncDisposable
     {
         var fmt = DocumentFormats.Detect(path);
         if (!DocumentFormats.CanPrint(fmt)) { Drop(j.Id); throw new RefusedException(DocumentFormats.WhyNot(fmt), "format"); }
-        Change(j, x => { x.File = path; x.Size = size; x.Format = fmt; x.State = JobState.Analyzing; x.StateText = "Lecture du document"; });
+        Change(j, x => { x.File = path; x.Size = size; x.Format = fmt; x.Kind = FileKind.Of(x.Name, fmt); x.State = JobState.Analyzing; x.StateText = "Lecture du document"; });
         Log("info", "file", $"« {j.Name} » reçu de {j.User} ({SourceLabel(j)}).", j.Id);
         _ = Task.Run(() => Analyze(j));
     }
@@ -297,14 +296,14 @@ public sealed class PrintServer : IAsyncDisposable
                 WorkerEvent? info = null; WorkerResult r = null!;
                 for (var t = 0; t < 2 && info is null; t++)
                 {
-                    r = await WorkerHost.Run(new WorkerTask { Kind = "analyze", Document = j.File, Format = j.Format, Folder = FolderOf(j.Id), Options = j.Options }, e => { if (e.T == "info") info = e; }, _stop.Token);
+                    r = await WorkerHost.Run(new WorkerTask { Kind = "analyze", Document = j.File, Format = j.Format, Folder = FolderOf(j.Id), Options = j.Options, Title = j.Name, User = j.User }, e => { if (e.T == "info") info = e; }, _stop.Token);
                     if (r.Kind == "document") break;
                 }
                 lock (_gate) if (j.Finalized) return;
                 if (info is null) { Finish(j, JobState.Failed, r.Kind == "crash" ? "Le document est illisible ou endommagé" : r.Message.TrimEnd('.')); return; }
                 Change(j, x =>
                 {
-                    x.Pages = PageRanges.Count(x.Options.PageRanges, info.Pages); x.ColorPages = Math.Min(info.ColorPages, x.Pages); x.PageWidthMm = Math.Round(info.W, 1); x.PageHeightMm = Math.Round(info.H, 1); x.HasPreview = info.Preview;
+                    x.Pages = x.Options.NeedsLayout ? info.Pages : PageRanges.Count(x.Options.PageRanges, info.Pages); x.ColorPages = Math.Min(info.ColorPages, x.Pages); x.PageWidthMm = Math.Round(info.W, 1); x.PageHeightMm = Math.Round(info.H, 1); x.HasPreview = info.Preview;
                 });
                 if (j.Pages == 0) { Finish(j, JobState.Failed, $"Les pages demandées n'existent pas : le document en a {info.Pages}"); return; }
                 Rules(j);
@@ -321,7 +320,7 @@ public sealed class PrintServer : IAsyncDisposable
         var s = Settings; var p = Store.FindPerson(j.User);
         if (p is { Blocked: true }) { Finish(j, JobState.Failed, "Cette personne n'a pas le droit d'imprimer"); return; }
         if (p is { ColorAllowed: false } && j.Options.Color != ColorMode.Mono) Change(j, x => x.Options.Color = ColorMode.Mono);
-        var hold = j.Hold; var text = hold switch { HoldReason.Pin => "Attend le code", HoldReason.Release => "Attend le retrait", HoldReason.Manual => "En attente", _ => "" };
+        var hold = j.Hold; var text = hold switch { HoldReason.Draft => "À régler avant impression", HoldReason.Pin => "Attend le code", HoldReason.Release => "Attend le retrait", HoldReason.Manual => "En attente", _ => "" };
         if (j.Source != "essai" && hold == HoldReason.None)
         {
             var quota = p is { MonthlyQuota: >= 0 } ? p.MonthlyQuota : s.MonthlyQuota;
@@ -600,11 +599,17 @@ public sealed class PrintServer : IAsyncDisposable
             case "cancel": if (r is not null) { r.Why = "annule"; r.Cts.Cancel(); Text(j, "Annulation"); } else { Finish(j, JobState.Canceled, "Annulé"); } break;
             case "hold": if (j.State is not JobState.Queued) throw new RefusedException("Ce document est déjà en cours."); Change(j, x => { x.State = JobState.Held; x.Hold = HoldReason.Manual; x.StateText = "En attente"; }); break;
             case "release": if (j.State != JobState.Held) return; Change(j, x => { x.State = JobState.Queued; x.Hold = HoldReason.None; x.StateText = Waiting(x); x.RetryAt = null; }); Wake(); break;
+            case "start":
+                if (j.State != JobState.Held || j.Hold != HoldReason.Draft) throw new RefusedException("Ce document est déjà parti."); if (a.PrinterId is { Length: > 0 } t && Printers.Get(t) is null && Settings.Groups.All(g => PrinterGroup.Prefix + g.Id != t)) throw new RefusedException("Cette imprimante n'existe pas sur le serveur."); if (a.At > DateTime.UtcNow.AddDays(30)) throw new RefusedException("Choisissez une heure dans les 30 jours.");
+                var so = a.Options ?? j.Options; if (!PageRanges.IsValid(so.PageRanges)) throw new RefusedException("Les pages demandées sont mal écrites. Exemple : 1-3, 5."); so.Clean(); var grp = Settings.Groups.FirstOrDefault(g => PrinterGroup.Prefix + g.Id == a.PrinterId); Apply(grp, so); var redo = so.LayoutKey != j.Options.LayoutKey;
+                Change(j, x => { x.Options = so; if (a.PrinterId is not null) x.Target = a.PrinterId; if (a.User is { Length: > 0 } u) x.User = Clean(u, 60, "Invité"); if (a.At > DateTime.UtcNow) x.NotBefore = a.At; if (a.Pin is { Length: > 0 } pn) x.PinHash = Secrets.Hash(pn); x.Hold = x.PinHash.Length > 0 ? HoldReason.Pin : grp is { Release: true } ? HoldReason.Release : HoldReason.None; if (redo) { x.State = JobState.Analyzing; x.StateText = "Lecture du document"; } });
+                if (redo) _ = Task.Run(() => Analyze(j)); else { Rules(j); Wake(); } break;
             case "now": Change(j, x => { x.NotBefore = null; if (x.State == JobState.Queued) x.StateText = "En file"; }); Wake(); break;
             case "priority": Change(j, x => x.Priority = Math.Clamp(a.Value ?? 50, 1, 100)); Wake(); break;
             case "options" when a.Options is { } o:
                 if (j.State is not (JobState.Queued or JobState.Held)) throw new RefusedException("Ce document est déjà en cours."); if (!PageRanges.IsValid(o.PageRanges)) throw new RefusedException("Les pages demandées sont mal écrites.");
-                o.PageRanges = j.Options.PageRanges; o.Copies = Math.Clamp(o.Copies, 1, 999); Change(j, x => x.Options = o); Wake(); break;
+                o.Clean(); var again = o.LayoutKey != j.Options.LayoutKey; Change(j, x => { x.Options = o; if (again) { x.State = JobState.Analyzing; x.StateText = "Lecture du document"; } });
+                if (again) _ = Task.Run(() => Analyze(j)); else Wake(); break;
             case "move":
                 if (a.PrinterId is null || a.PrinterId.Length > 0 && Printers.Get(a.PrinterId) is null && Settings.Groups.All(g => PrinterGroup.Prefix + g.Id != a.PrinterId)) throw new RefusedException("Imprimante inconnue.");
                 if (r is not null) { r.Decision = a; if (j.State == JobState.Processing) r.Cts.Cancel(); } else Change(j, x => { x.Target = a.PrinterId; x.Excluded.Clear(); x.RetryAt = null; }); Wake(); break;
@@ -626,13 +631,28 @@ public sealed class PrintServer : IAsyncDisposable
     public void ReleaseWithPin(long id, string? pin)
     {
         Job? j; lock (_gate) j = _jobs.GetValueOrDefault(id); if (j is not { State: JobState.Held }) throw new RefusedException("Ce document n'attend pas de retrait.");
-        if (j.Hold is HoldReason.Quota or HoldReason.Manual) throw new RefusedException("Seul l'administrateur peut libérer ce document.");
+        if (j.Hold == HoldReason.Draft) throw new RefusedException("Ce document attend encore ses réglages."); if (j.Hold is HoldReason.Quota or HoldReason.Manual) throw new RefusedException("Seul l'administrateur peut libérer ce document.");
         if (j.HasPin)
         {
             if (_pinTries.GetValueOrDefault(id) >= 8) throw new RefusedException("Trop d'essais. Demandez à l'administrateur.");
             if (!Secrets.Verify(pin ?? "", j.PinHash)) { _pinTries.AddOrUpdate(id, 1, (_, n) => n + 1); throw new RefusedException("Code incorrect."); }
         }
         _pinTries.TryRemove(id, out _); Act(id, new JobAction { Action = "release" });
+    }
+
+    readonly SemaphoreSlim _pages = new(2);
+    /// <summary>Apercu d'une face telle qu'elle sortira, mise en page comprise. Jamais pour un document protege par un code.</summary>
+    public async Task<byte[]?> PreviewPage(long id, int page, CancellationToken ct)
+    {
+        var j = Find(id); if (j is null || j.HasPin || j.File.Length == 0 || page < 1 || page > Math.Max(1, j.Pages) || !File.Exists(j.File) || j.State is JobState.Receiving or JobState.Analyzing) return null;
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Json.Write(j.Options with { Copies = 1, Tray = "", MediaType = "" }))))[..12]; var f = Path.Combine(FolderOf(id), $"vue-{key}-{page}.png"); if (File.Exists(f)) return await File.ReadAllBytesAsync(f, ct); await _pages.WaitAsync(ct);
+        try
+        {
+            if (!File.Exists(f)) { var r = await WorkerHost.Run(new WorkerTask { Kind = "preview", Document = j.File, Format = j.Format, Folder = FolderOf(id), Options = j.Options, Title = j.Name, User = j.User, StartPage = page, OutputFile = f, Color = j.Options.Color != ColorMode.Mono }, _ => { }, ct); if (!File.Exists(f)) return null; }
+            return await File.ReadAllBytesAsync(f, ct);
+        }
+        catch (IOException) { return null; }
+        finally { _pages.Release(); }
     }
 
     public byte[]? Preview(long id) { try { var f = Path.Combine(FolderOf(id), "apercu.png"); return File.Exists(f) ? File.ReadAllBytes(f) : null; } catch (IOException) { return null; } }
@@ -707,8 +727,8 @@ public sealed class PrintServer : IAsyncDisposable
     Task Housekeeping()
     {
         var s = Settings;
-        List<Job> late; lock (_gate) late = _jobs.Values.Where(j => j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release && DateTime.UtcNow - j.Created > TimeSpan.FromHours(s.HeldJobHours) || j.State == JobState.Receiving && DateTime.UtcNow - j.Created > TimeSpan.FromHours(2)).ToList();
-        foreach (var j in late) Finish(j, JobState.Canceled, j.State == JobState.Receiving ? "Envoi interrompu" : "Jamais retiré");
+        List<Job> late; lock (_gate) late = _jobs.Values.Where(j => j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release && DateTime.UtcNow - j.Created > TimeSpan.FromHours(s.HeldJobHours) || j.State == JobState.Held && j.Hold == HoldReason.Draft && DateTime.UtcNow - j.Created > TimeSpan.FromHours(2) || j.State == JobState.Receiving && DateTime.UtcNow - j.Created > TimeSpan.FromHours(2)).ToList();
+        foreach (var j in late) Finish(j, JobState.Canceled, j.State == JobState.Receiving ? "Envoi interrompu" : j.Hold == HoldReason.Draft ? "Jamais lancé" : "Jamais retiré");
         foreach (var j in Store.JobsWithExpiredFiles(DateTime.UtcNow.AddDays(-s.KeepDocumentsDays))) { DeleteFolder(j.Id); j.File = ""; j.HasPreview = false; Store.SaveJob(j); }
         Store.PurgeHistory(DateTime.UtcNow.AddDays(-s.KeepHistoryDays));
         HashSet<string> alive; lock (_gate) alive = _jobs.Keys.Select(k => k.ToString("D8")).ToHashSet();

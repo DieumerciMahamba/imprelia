@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace Imprelia.Net;
 
-public sealed record NetIf(string Name, string Description, int Index, IPAddress Address, IPAddress Mask, bool Virtual)
+public sealed record NetIf(string Name, string Description, int Index, IPAddress Address, IPAddress Mask, bool Virtual, string Kind = "", string Gateway = "", List<string>? Dns = null, bool Automatic = true)
 {
     public bool Contains(IPAddress a)
     {
@@ -34,14 +34,20 @@ public static partial class Interfaces
                 var p = n.GetIPProperties();
                 var idx = p.GetIPv4Properties()?.Index ?? 0;
                 foreach (var a in p.UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork))
-                    l.Add(new NetIf(n.Name, n.Description, idx, a.Address, a.IPv4Mask, VirtualNames().IsMatch(n.Name + " " + n.Description) || n.NetworkInterfaceType is NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp));
+                    l.Add(new NetIf(n.Name, n.Description, idx, a.Address, a.IPv4Mask, VirtualNames().IsMatch(n.Name + " " + n.Description) || n.NetworkInterfaceType is NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp)
+                    {
+                        Kind = n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? "Wi-Fi" : "Câble", Gateway = p.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))?.Address.ToString() ?? "",
+                        Dns = p.DnsAddresses.Where(d => d.AddressFamily == AddressFamily.InterNetwork).Select(d => d.ToString()).ToList(), Automatic = p.GetIPv4Properties()?.IsDhcpEnabled ?? true
+                    });
             }
             catch (NetworkInformationException) { }
         }
         return l;
     }
 
-    public static List<NetIf> Used(Settings s) => All().Where(i => !s.IgnoredInterfaces.Contains(i.Name) && (s.UseVirtualInterfaces || !i.Virtual)).ToList();
+    public static List<NetIf> Used(Settings s) => All().Where(i => !s.IgnoredInterfaces.Contains(i.Name) && (s.UseVirtualInterfaces || !i.Virtual))
+        // La vraie adresse d'abord : celle qui mene a la box, le cable avant le Wi-Fi.
+        .OrderBy(i => i.Virtual).ThenBy(i => i.Gateway.Length == 0).ThenBy(i => i.Address.ToString().StartsWith("169.254")).ThenBy(i => i.Kind == "Wi-Fi").ToList();
 
     /// <summary>Adresses d'un reseau local (jamais Internet).</summary>
     public static bool IsLocalNetwork(IPAddress? a)

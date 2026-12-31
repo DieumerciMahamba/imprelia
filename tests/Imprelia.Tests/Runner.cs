@@ -24,6 +24,7 @@ public static class Runner
         if (args is ["worker", var t]) return Worker.WorkerProgram.Run(t);
         if (args is ["sim", ..]) return await SimProgram.Run(args[1..]);
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args.Contains("--trace")) Printing.WorkerHost.Trace = Console.WriteLine;
         var filter = args.Length > 0 ? args[0] : "";
         var tests = Assembly.GetExecutingAssembly().GetTypes().OrderBy(x => x.Name).SelectMany(x => x.GetMethods(BindingFlags.Static | BindingFlags.Public))
             .Select(m => (m, a: m.GetCustomAttribute<TestAttribute>())).Where(x => x.a is not null)

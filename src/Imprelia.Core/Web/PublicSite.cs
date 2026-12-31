@@ -140,7 +140,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
             if (p == "logout") { if (c.Request.Cookies["impses"] is { } t) _sessions.TryRemove(t, out _); c.Response.Cookies.Delete("impses"); await Reply(new ApiResult(true)); return; }
 
             bool Own(Job j) => j.OwnerToken.Length > 0 && j.OwnerToken == owner || who is not null && j.User.Equals(who.Name, StringComparison.CurrentCultureIgnoreCase) && j.Source == "web"; bool Mine(Job j) => Own(j) || j.Source == "reseau" && j.SourceAddress == ip;
-            object View(Job j) => new { j.Id, j.Name, j.User, j.State, j.StateText, j.Pages, copies = j.Options.Copies, j.PrinterName, j.ChoiceText, j.PagesPrinted, j.Created, j.Finished, needsPin = j.HasPin, scheduled = j.State == JobState.Queued && j.NotBefore > DateTime.UtcNow, canRelease = j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release, canCancel = !j.Finalized, preview = j.HasPreview && Own(j) && !j.HasPin, impressions = j.Impressions };
+            object View(Job j) => new { j.Id, j.Name, j.User, j.State, j.StateText, j.Pages, j.Kind, draft = j.Hold == HoldReason.Draft && !j.Finalized, options = j.Options, copies = j.Options.Copies, j.ColorPages, j.PrinterName, j.ChoiceText, j.PagesPrinted, j.Created, j.Finished, needsPin = j.HasPin, scheduled = j.State == JobState.Queued && j.NotBefore > DateTime.UtcNow, canRelease = j.Hold != HoldReason.Draft && j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release, canCancel = !j.Finalized, preview = j.HasPreview && Own(j) && !j.HasPin, impressions = j.Impressions };
             var parts = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
             if (p == "state")
@@ -151,6 +151,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 {
                     server = s.ServerName, needCode = false, me = who?.Name, role = CanManage(c, who) ? who!.Role : (Role?)null, hasRole = who is { Role: not Role.User }, secure = c.Request.IsHttps, httpsPort = HttpsPort, smart = s.SmartPrinterName, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
                     color = queues[0].Color, duplex = queues[0].Duplex, media = queues[0].Media.Select(m => new { id = m, label = Media.Label(m) }), defaultMedia = queues[0].DefaultMedia,
+                    presets = s.Presets, trays = server.Printers.All.Where(x => x.Enabled && x.Shared).ToDictionary(x => x.Id, x => new { x.Caps.Trays, x.Caps.MediaTypes, x.Caps.Staple }), staple = queues[0].Behind.Any(x => x.Caps.Staple),
                     groups = s.Groups.Select(g => new { id = PrinterGroup.Prefix + g.Id, name = g.Name, release = g.Release }),
                     printers = server.Printers.All.Where(x => x.Enabled && x.Shared).Select(x => new { x.Id, x.Name, color = x.CanColor, duplex = x.CanDuplex, server.Printers.Live(x.Id).Status, server.Printers.Live(x.Id).Message }),
                     mine = act.Concat(server.RecentDone().TakeLast(30)).Where(Mine).OrderByDescending(j => j.Id).Take(20).Select(View), waiting = s.WebShowQueue ? act.Count(j => j.State is JobState.Queued or JobState.Processing or JobState.Printing) : (int?)null,
@@ -170,13 +171,19 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 var o = Json.Read<JobOptions>(q["options"].ToString() is { Length: > 0 } oj ? oj : "{}"); var pin = q["pin"].ToString(); if (pin.Length is > 0 and < 4) throw new RefusedException("Le code doit avoir au moins 4 caractères.");
                 var user = who?.Name ?? (q["user"].ToString().Trim() is { Length: > 0 } n && server.Store.FindPerson(n) is null ? n : q["user"].ToString().Trim().Length > 0 ? throw new RefusedException("Ce nom est protégé. Connectez-vous pour l'utiliser.") : $"Appareil {ip}");
                 var target = q["target"].ToString(); if (target.Length > 0 && server.Printers.Get(target) is not { Shared: true, Enabled: true } && s.Groups.All(g => PrinterGroup.Prefix + g.Id != target)) throw new RefusedException("Cette imprimante n'est pas partagée.");
-                var j = server.Create(q["name"].ToString(), user, "web", ip, target, o, pin, owner, notBefore: DateTime.TryParse(q["at"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null, express: who?.Express == true); await server.Receive(j.Id, c.Request.Body, c.RequestAborted); await Reply(new ApiResult(true, "", j.Id)); return;
+                var j = server.Create(q["name"].ToString(), user, "web", ip, target, o, pin, owner, hold: q["draft"] == "1" ? HoldReason.Draft : HoldReason.None, notBefore: DateTime.TryParse(q["at"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null, express: who?.Express == true); await server.Receive(j.Id, c.Request.Body, c.RequestAborted); await Reply(new ApiResult(true, "", j.Id)); return;
             }
             if (parts is ["jobs", var ids, var act2] && long.TryParse(ids, out var id))
             {
                 var j = server.Find(id); if (j is null || !Mine(j)) throw new RefusedException("Document introuvable.", "acces");
                 switch (act2)
                 {
+                    case "preview" when get && int.TryParse(q["page"], out var pg): if (!Own(j) || await server.PreviewPage(id, pg, c.RequestAborted) is not { } face) { c.Response.StatusCode = 404; return; } c.Response.ContentType = "image/png"; c.Response.Headers.CacheControl = "private, max-age=600"; await c.Response.Body.WriteAsync(face); return;
+                    case "options" or "start" when !get:
+                    {
+                        if (!Own(j) || act2 == "options" && j.Hold != HoldReason.Draft) throw new RefusedException("Ce document ne peut plus être réglé."); var a = await Body<JobAction>(c); var to = a.PrinterId ?? ""; if (to.Length > 0 && server.Printers.Get(to) is not { Shared: true, Enabled: true } && s.Groups.All(g => PrinterGroup.Prefix + g.Id != to)) throw new RefusedException("Cette imprimante n'est pas partagée."); if (a.Pin is { Length: > 0 and < 4 }) throw new RefusedException("Le code doit avoir au moins 4 caractères.");
+                        var name = who is null ? (a.User ?? "").Trim() : null; if (name is { Length: > 0 } && server.Store.FindPerson(name) is not null) throw new RefusedException("Ce nom est protégé. Connectez-vous pour l'utiliser."); server.Act(id, a with { Action = act2, User = name }); await Reply(new ApiResult(true)); return;
+                    }
                     case "preview" when get: if (!Own(j) || j.HasPin || server.Preview(id) is not { } png) { c.Response.StatusCode = 404; return; } c.Response.ContentType = "image/png"; await c.Response.Body.WriteAsync(png); return;
                     case "now" when !get: server.Act(id, new JobAction { Action = "now" }); await Reply(new ApiResult(true)); return;
                     case "cancel" when !get: server.Act(id, new JobAction { Action = "cancel" }); await Reply(new ApiResult(true)); return;
