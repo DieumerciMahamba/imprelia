@@ -17,7 +17,7 @@ namespace Imprelia.Web;
 /// Administration. Tout est permis depuis ce PC, par un canal nomme Windows invisible du reseau. Depuis un autre poste,
 /// une personne connectee avec un role en recoit une partie : jamais les dossiers du PC, le reseau, ni les roles.
 /// </summary>
-public sealed class AdminApi(PrintServer server, PublicSite site)
+public sealed class AdminApi(PrintServer server, PublicSite site, Tunnel tunnel)
 {
     WebApplication? _app;
 
@@ -46,7 +46,7 @@ public sealed class AdminApi(PrintServer server, PublicSite site)
     static bool Allowed(Role r, string m, string[] p) => (m, p) switch
     {
         ("GET", ["live"] or ["history"] or ["history.csv"] or ["stats"] or ["log"] or ["jobs", ..]) or ("POST", ["jobs", _] or ["printers", _, "test"]) => true,
-        ("GET", ["people"] or ["diagnostics"]) or ("PUT", ["people"] or ["settings"] or ["printers", _]) or ("DELETE", ["people", _] or ["printers", _]) or ("POST", ["printers", ..] or ["discover"] or ["ignore"]) => r == Role.Manager,
+        ("GET", ["people"] or ["diagnostics"] or ["devices"]) or ("PUT", ["people"] or ["settings"] or ["printers", _]) or ("DELETE", ["people", _] or ["printers", _] or ["devices", _]) or ("POST", ["printers", ..] or ["discover"] or ["ignore"] or ["devices"]) => r == Role.Manager,
         _ => false
     };
 
@@ -67,7 +67,7 @@ public sealed class AdminApi(PrintServer server, PublicSite site)
             }
             switch (m, p)
             {
-                case ("GET", ["live"]): await server.WaitChange(long.TryParse(q["since"], out var since) ? since : 0, TimeSpan.FromSeconds(10), ct); { var sn = server.Snapshot(); sn.Jobs = sn.Jobs.Select(j => Safe(j, remote is not null)).ToList(); sn.Settings = sn.Settings with { WebAccessCodeHash = sn.Settings.WebAccessCodeHash.Length > 0 ? "oui" : "" }; if (remote is not null) { sn.Server.DataFolder = ""; sn.Settings.WatchFolder = ""; sn.Settings.SnmpCommunity = ""; if (remote.Role != Role.Manager) sn.Discovered = []; } await Reply(sn); } return;
+                case ("GET", ["live"]): await server.WaitChange(long.TryParse(q["since"], out var since) ? since : 0, TimeSpan.FromSeconds(10), ct); { var sn = server.Snapshot(); sn.Jobs = sn.Jobs.Select(j => Safe(j, remote is not null)).ToList(); sn.Settings = sn.Settings with { WebAccessCodeHash = sn.Settings.WebAccessCodeHash.Length > 0 ? "oui" : "" }; if (remote is not null) { sn.Server.DataFolder = ""; sn.Settings.WatchFolder = ""; sn.Settings.SnmpCommunity = ""; sn.Settings.RelayKey = ""; if (remote.Role != Role.Manager) sn.Discovered = []; } await Reply(sn); } return;
                 case ("PUT", ["settings"]):
                 {
                     var s = await Body<Settings>(); var o = server.Settings;
@@ -131,6 +131,9 @@ public sealed class AdminApi(PrintServer server, PublicSite site)
                     await site.Apply(); Republish(); server.Log("ok", "réglages", $"Sauvegarde du {b.At.ToLocalTime():dd/MM/yyyy} reprise."); await Reply(new ApiResult(true, "Réglages repris.")); return;
                 }
                 case ("GET", ["log"]): await Reply(st.ReadLog(int.TryParse(q["limit"], out var ll) ? ll : 300, 0, q["level"])); return;
+                case ("GET", ["devices"]): await Reply(tunnel.List()); return;
+                case ("POST", ["devices"]): { var x = await Body<Device>(); if (remote is not null && st.FindPerson(x.Person) is { Role: not Role.User } r && r.Name != remote.Name) throw new RefusedException("L'accès d'un responsable se crée sur le serveur."); await Reply(new ApiResult(true, tunnel.Invite(x.Person))); return; }
+                case ("DELETE", ["devices", var dev]): tunnel.Revoke(dev); await Reply(ok); return;
                 case ("GET", ["people"]): await Reply(st.People().Select(x => x with { PasswordHash = x.PasswordHash.Length > 0 ? "oui" : "", UsedThisMonth = st.PagesOf(x.Name) })); return;
                 case ("PUT", ["people"]):
                 {

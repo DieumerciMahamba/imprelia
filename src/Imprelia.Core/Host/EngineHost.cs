@@ -8,12 +8,12 @@ namespace Imprelia.Host;
 /// <summary>Assemble le moteur : file, imprimantes, reseau, page web, administration.</summary>
 public sealed class EngineHost : IAsyncDisposable
 {
-    public PrintServer Server { get; } public IppServer Ipp { get; } public PublicSite Site { get; } readonly AdminApi _admin; readonly bool _adminOn;
+    public PrintServer Server { get; } public IppServer Ipp { get; } public PublicSite Site { get; } public Tunnel Tunnel { get; } readonly AdminApi _admin; readonly bool _adminOn;
 
     public EngineHost(string data, bool service, bool admin = true)
     {
-        Server = new PrintServer(data) { AsService = service }; Ipp = new IppServer(Server); Site = new PublicSite(Server, Ipp); _admin = new AdminApi(Server, Site); _adminOn = admin; Site.Manage = (c, p, w) => _admin.Route(c, p, w); Server.HttpsInfo = () => (Site.HttpsPort, Site.Fingerprint, Site.HttpsProblem);
-        Server.SettingsChanged += Publish;
+        Server = new PrintServer(data) { AsService = service }; Ipp = new IppServer(Server); Site = new PublicSite(Server, Ipp); Tunnel = new Tunnel(Server); _admin = new AdminApi(Server, Site, Tunnel); _adminOn = admin; Site.Manage = (c, p, w) => _admin.Route(c, p, w); Server.HttpsInfo = () => (Site.HttpsPort, Site.Fingerprint, Site.HttpsProblem);
+        Server.InternetInfo = () => (Tunnel.Connected, Tunnel.Problem); Server.SettingsChanged += Publish; Server.SettingsChanged += () => _ = Tunnel.Apply();
     }
 
     public async Task Start()
@@ -21,7 +21,7 @@ public sealed class EngineHost : IAsyncDisposable
         ThreadPool.SetMinThreads(32, 32); WorkerHost.Warm(); Server.Start();
         if (_adminOn) await _admin.Start();
         try { await Site.Apply(); } catch (Exception e) { Server.Log("erreur", "réseau", $"Le partage sur le réseau n'a pas démarré : {e.Message}"); _ = Retry(); }
-        Server.Mdns.Start(); Publish();
+        Server.Mdns.Start(); Publish(); await Tunnel.Apply();
     }
 
     async Task Retry() { for (var i = 0; i < 1000; i++) { await Task.Delay(TimeSpan.FromSeconds(20)); try { await Site.Apply(); Publish(); Server.Log("ok", "réseau", "Le partage sur le réseau fonctionne de nouveau."); return; } catch { } } }
@@ -33,7 +33,7 @@ public sealed class EngineHost : IAsyncDisposable
         Server.Mdns.Publish("imprelia" + (host.Length > 0 ? "-" + host : ""), Server.Settings.AnnounceOnNetwork ? Ipp.Services() : []);
     }
 
-    public async ValueTask DisposeAsync() { await Site.Stop(); await _admin.Stop(); await Server.DisposeAsync(); }
+    public async ValueTask DisposeAsync() { await Tunnel.DisposeAsync(); await Site.Stop(); await _admin.Stop(); await Server.DisposeAsync(); }
 }
 
 /// <summary>Contrat minimal des services Windows, sans bibliotheque.</summary>

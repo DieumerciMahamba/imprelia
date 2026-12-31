@@ -18,6 +18,7 @@ public static class Diagnostics
         Add("ports", "Ports du réseau", i.PortProblem.Length > 0 ? "attention" : "ok", i.PortProblem.Length > 0 ? i.PortProblem : $"Imprimantes sur le port {i.IppPort}, page web sur le port {i.WebPort}.");
 
         var used = Interfaces.Used(s.Settings);
+        if (s.Settings.InternetAccess) Add("internet", "Impression par Internet", i.InternetReady ? "ok" : "attention", i.InternetReady ? "Le serveur est relié. Seuls les appareils autorisés peuvent imprimer." : i.InternetProblem.Length > 0 ? i.InternetProblem : "Indiquez l'adresse du relais dans les réglages.");
         if (s.Settings.RemoteManagement) Add("gestion", "Gestion à distance", i.ManageUrl.Length > 0 ? "ok" : "attention", i.ManageUrl.Length > 0 ? $"Les responsables se connectent sur {i.ManageUrl}." : s.HttpsInfo?.Invoke().Problem ?? "Indisponible.");
         if (used.Count == 0) Add("reseau", "Connexion au réseau", "erreur", "Ce PC n'est relié à aucun réseau : aucun autre appareil ne peut imprimer.");
         else

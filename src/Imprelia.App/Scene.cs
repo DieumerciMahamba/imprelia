@@ -74,7 +74,7 @@ public sealed class Scene : Grid
         var jobs = s.Jobs.Where(j => j.State is JobState.Processing or JobState.Printing).ToList(); var l = s.Printers.Where(p => p.Config.Enabled).OrderByDescending(p => jobs.Any(j => j.PrinterId == p.Config.Id) || _machines.ContainsKey(p.Config.Id) && jobs.Count == 0).Take(4).OrderBy(p => p.Config.Name).ToList(); var key = string.Join('|', l.Select(p => p.Config.Id));
         if (key != _layout || _machines.Count == 0 && l.Count == 0 && _room.Children.Count == 0) { _layout = key; Build(l); }
         foreach (var p in l) if (_machines.TryGetValue(p.Config.Id, out var m)) { m.Name.Text = p.Config.Name; m.State.Text = p.Live.Message; m.Lamp.Color = p.Live.Status switch { PrinterStatus.Ready => C("#46E0A0"), PrinterStatus.Printing => C("#59B8FF"), PrinterStatus.Warning or PrinterStatus.Paused => C("#FFC23C"), PrinterStatus.Unknown => C("#8FA3BC"), _ => C("#FF5A6E") }; }
-        _who.Text = jobs.Count > 0 ? jobs[0].User : s.Server.Machine; var on = jobs.Where(j => _machines.ContainsKey(j.PrinterId)).Take(4).ToList();
+        _who.Text = jobs.Count > 0 ? jobs[0].User : s.Server.Machine; var on = jobs.Where(j => _machines.ContainsKey(j.PrinterId) && l.First(p => p.Config.Id == j.PrinterId).Live.Status is PrinterStatus.Ready or PrinterStatus.Printing or PrinterStatus.Warning).Take(4).ToList();
         foreach (var x in _sheets.Where(x => on.All(j => j.Id != x.Job)).ToList()) { _sheets.Remove(x); _paper.Children.Remove(x.G); }
         foreach (var j in on.Where(j => _sheets.All(x => x.Job != j.Id))) _ = Feed(j); if (on.Count == 0 && _shown.Length > 0) { _shown = ""; _screen.Material = Lit(Desk(Page(null))); } Pace();
     }

@@ -355,6 +355,8 @@ public sealed record Settings
     public bool WebRequireLogin { get; set; }
     /// <summary>Gestion depuis un autre poste du reseau, par les personnes qui en ont le role.</summary>
     public bool RemoteManagement { get; set; } = true;
+    /// <summary>Impression depuis Internet, par un relais, pour les appareils autorises un par un.</summary>
+    public bool InternetAccess { get; set; } public string RelayUrl { get; set; } = ""; public string RelayKey { get; set; } = "";
     public int HttpsPort { get; set; } = 8643;
     /// <summary>Deconseille : le mot de passe des responsables circulerait en clair.</summary>
     public bool AllowPlainManagement { get; set; }
@@ -371,6 +373,14 @@ public sealed record Settings
 
 /// <summary>User : imprime. Operator : s'occupe de la file et des pannes. Manager : regle aussi les imprimantes et les personnes.</summary>
 public enum Role { User, Operator, Manager }
+
+/// <summary>Appareil autorise a imprimer par Internet, ou lien d'autorisation pas encore ouvert (Pair).</summary>
+public sealed record Device
+{
+    public string Id { get; set; } = ""; public string Name { get; set; } = ""; public string Person { get; set; } = ""; public bool Pair { get; set; } public DateTime Created { get; set; } public DateTime? Until { get; set; } public DateTime? Seen { get; set; } public bool Online { get; set; }
+    /// <summary>Jamais envoye a l'interface.</summary>
+    public string Secret { get; set; } = ""; public Dictionary<string, string> Cookies { get; set; } = [];
+}
 
 public sealed record Person
 {
@@ -446,6 +456,7 @@ public sealed record ServerInfo
     public string WebUrl { get; set; } = "";
     public string WebUrlFriendly { get; set; } = "";
     public string ManageUrl { get; set; } = "";
+    public bool InternetReady { get; set; } public string InternetProblem { get; set; } = "";
     public string Fingerprint { get; set; } = "";
     public List<NetworkAddress> Addresses { get; set; } = [];
     public bool Announcing { get; set; }

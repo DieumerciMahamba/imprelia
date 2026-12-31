@@ -104,7 +104,13 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
     bool KnownHost(string h) => IPAddress.TryParse(h.Trim('[', ']'), out _) || h.Equals("localhost", StringComparison.OrdinalIgnoreCase) || h.Equals(server.Mdns.Host, StringComparison.OrdinalIgnoreCase) || h.Split('.')[0].Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Un compte connecte sans chiffrement ne peut pas gerer : son passage aurait pu etre intercepte.</summary>
-    bool CanManage(HttpContext c, Person? p) => p is { Role: not Role.User } && server.Settings.RemoteManagement && (server.Settings.AllowPlainManagement || c.Request.IsHttps && c.Request.Cookies["impses"] is { } t && _sessions.TryGetValue(Key(t), out var s) && s.Encrypted);
+    bool CanManage(HttpContext c, Person? p, bool secure) => p is { Role: not Role.User } && server.Settings.RemoteManagement && (server.Settings.AllowPlainManagement || secure && c.Request.Cookies["impses"] is { } t && _sessions.TryGetValue(Key(t), out var s) && s.Encrypted);
+
+    /// <summary>L'appareil autorise, si la demande arrive par le tunnel Internet.</summary>
+    Device? Via(HttpContext c)
+    {
+        var h = c.Request.Headers["X-Imprelia-Tunnel"].ToString(); var n = Tunnel.Token.Length; if (h.Length <= n || !CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(h[..n]), System.Text.Encoding.UTF8.GetBytes(Tunnel.Token))) return null; return server.Store.Devices().FirstOrDefault(d => d.Id == h[n..]) ?? throw new RefusedException("Cet appareil n'est plus autorisé.", "acces");
+    }
 
     Person? Who(HttpContext c)
     {
@@ -135,8 +141,10 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         try
         {
             var owner = c.Request.Cookies["imp"] ?? ""; if (owner.Length != 48) { owner = NewToken(); Cookie(c, "imp", owner, TimeSpan.FromDays(400)); }
-            var who = Who(c); var s = server.Settings; var ip = Ip(c); var q = c.Request.Query;
-            var needCode = s.WebAccessCodeHash.Length > 0 && who is null && !(c.Request.Cookies["impcode"] is { } ck && _codes.TryGetValue(ck, out var until) && until > DateTime.UtcNow);
+            var via = Via(c); var who = Who(c); var s = server.Settings; var ip = Ip(c); var q = c.Request.Query; var secure = c.Request.IsHttps || via is not null;
+            // Par Internet : toujours un compte, et seulement celui pour lequel l'appareil a ete autorise.
+            var login = s.WebRequireLogin; var https = HttpsPort; if (via is not null) { ip = $"distance {via.Id[..6]}"; login = true; https = 0; if (who is not null && !who.Name.Equals(via.Person, StringComparison.CurrentCultureIgnoreCase)) who = null; }
+            var needCode = via is null && s.WebAccessCodeHash.Length > 0 && who is null && !(c.Request.Cookies["impcode"] is { } ck && _codes.TryGetValue(ck, out var until) && until > DateTime.UtcNow);
             if (p == "code")
             {
                 Throttle(ip); if (s.WebAccessCodeHash.Length > 0 && !Secrets.Verify((await Body<Login>(c)).Password ?? "", s.WebAccessCodeHash)) { Failed(ip); throw new RefusedException("Code incorrect.", "acces"); }
@@ -145,9 +153,9 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
             if (p == "login")
             {
                 Throttle(ip); var l = await Body<Login>(c); var u = server.Store.FindPerson((l.Name ?? "").Trim());
-                if (u is null || u.PasswordHash.Length == 0 || !Secrets.Verify(l.Password ?? "", u.PasswordHash)) { Failed(ip); throw new RefusedException("Nom ou mot de passe incorrect.", "acces"); } if (u.Blocked) throw new RefusedException("Ce compte est bloqué.", "acces");
+                if (via is not null && u is not null && !u.Name.Equals(via.Person, StringComparison.CurrentCultureIgnoreCase)) throw new RefusedException($"Cet appareil est réservé à {via.Person}.", "acces"); if (u is null || u.PasswordHash.Length == 0 || !Secrets.Verify(l.Password ?? "", u.PasswordHash)) { Failed(ip); throw new RefusedException("Nom ou mot de passe incorrect.", "acces"); } if (u.Blocked) throw new RefusedException("Ce compte est bloqué.", "acces");
                 foreach (var old in _sessions.Where(x => x.Value.Until < DateTime.UtcNow)) _sessions.TryRemove(old.Key, out _);
-                var t = NewToken(); var life = l.Keep ? TimeSpan.FromDays(30) : TimeSpan.FromHours(12); _sessions[Key(t)] = new Session(u.Name, DateTime.UtcNow + life, c.Request.IsHttps); SaveSessions(); _fails.TryRemove(ip, out _); Cookie(c, "impses", t, life); await Reply(new ApiResult(true)); return;
+                var t = NewToken(); var life = l.Keep ? TimeSpan.FromDays(30) : TimeSpan.FromHours(12); _sessions[Key(t)] = new Session(u.Name, DateTime.UtcNow + life, secure); SaveSessions(); _fails.TryRemove(ip, out _); Cookie(c, "impses", t, life); await Reply(new ApiResult(true)); return;
             }
             if (p == "logout") { if (c.Request.Cookies["impses"] is { } t) { _sessions.TryRemove(Key(t), out _); SaveSessions(); } c.Response.Cookies.Delete("impses"); await Reply(new ApiResult(true)); return; }
 
@@ -163,12 +171,12 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
 
             if (p == "state")
             {
-                if (!needCode && s.WebRequireLogin && who is null) { await Reply(new { server = s.ServerName, needLogin = true, secure = c.Request.IsHttps, httpsPort = HttpsPort }); return; }
-                if (needCode) { await Reply(new { server = s.ServerName, needCode = true, secure = c.Request.IsHttps, httpsPort = HttpsPort }); return; }
+                if (!needCode && login && who is null) { await Reply(new { server = s.ServerName, needLogin = true, secure, httpsPort = https }); return; }
+                if (needCode) { await Reply(new { server = s.ServerName, needCode = true, secure, httpsPort = https }); return; }
                 var act = server.Active(); var queues = ipp.Queues();
                 await Reply(new
                 {
-                    server = s.ServerName, needCode = false, me = who?.Name, role = CanManage(c, who) ? who!.Role : (Role?)null, hasRole = who is { Role: not Role.User }, secure = c.Request.IsHttps, httpsPort = HttpsPort, smart = s.SmartPrinterName, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
+                    server = s.ServerName, needCode = false, me = who?.Name, role = CanManage(c, who, secure) ? who!.Role : (Role?)null, hasRole = who is { Role: not Role.User }, secure, httpsPort = https, smart = s.SmartPrinterName, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
                     color = queues[0].Color, duplex = queues[0].Duplex, media = queues[0].Media.Select(m => new { id = m, label = Media.Label(m) }), defaultMedia = queues[0].DefaultMedia,
                     presets = s.Presets, trays = server.Printers.All.Where(x => x.Enabled && x.Shared).ToDictionary(x => x.Id, x => new { x.Caps.Trays, x.Caps.MediaTypes, x.Caps.Staple }), staple = queues[0].Behind.Any(x => x.Caps.Staple),
                     groups = s.Groups.Select(g => new { id = PrinterGroup.Prefix + g.Id, name = g.Name, release = g.Release }),
@@ -178,11 +186,11 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 });
                 return;
             }
-            if (needCode) throw new RefusedException("Entrez d'abord le code d'accès.", "acces"); if (s.WebRequireLogin && who is null) throw new RefusedException("Connectez-vous d'abord.", "acces");
+            if (needCode) throw new RefusedException("Entrez d'abord le code d'accès.", "acces"); if (login && who is null) throw new RefusedException("Connectez-vous d'abord.", "acces");
 
             if (parts is ["admin", .. var rest])
             {
-                if (!CanManage(c, who)) throw new RefusedException(who is { Role: not Role.User } ? "Ouvrez la page chiffrée pour gérer le serveur." : "Réservé aux responsables.", "acces"); await Manage!(c, rest.Select(Uri.UnescapeDataString).ToArray(), who!); return;
+                if (!CanManage(c, who, secure)) throw new RefusedException(who is { Role: not Role.User } ? "Ouvrez la page chiffrée pour gérer le serveur." : "Réservé aux responsables.", "acces"); await Manage!(c, rest.Select(Uri.UnescapeDataString).ToArray(), who!); return;
             }
 
             if (p == "print" && !get)

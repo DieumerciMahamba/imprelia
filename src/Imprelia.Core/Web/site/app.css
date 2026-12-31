@@ -56,3 +56,8 @@ details:not(.card){border-top:1px solid var(--line);padding:12px 0}summary{font-
 .lg{display:grid;grid-template-columns:92px 1fr;gap:10px;padding:7px 0;border-top:1px solid var(--line);font-size:14px}.lg time{color:var(--mute);font-variant-numeric:tabular-nums}.lg.erreur span{color:var(--bad)}.lg.attention span{color:var(--warn)}.job .row select{width:auto;padding:6px 8px;font-size:14px}.job .row{margin-top:6px}
 @media(min-width:900px){body:has(.seg) main{max-width:1000px}}
 @media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}.world{transform:rotateX(-24deg) rotateY(-32deg)}.fly{transform:translate3d(0,-90px,-32px)}.fly~.fly{display:none}.pile b{transform:translate3d(0,27px,120px) rotateX(87deg)}}
+
+/* Liaison par Internet */
+.linkbar{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin:18px 0}.linkbar i{display:block;height:100%;width:38%;border-radius:9px;background:var(--cy);animation:lk 1.3s ease-in-out infinite}@keyframes lk{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+body[data-link=off] #sub{opacity:.7}.gform .btn.big+.quiet,.gform .btn.big+.btn.big{margin-top:10px}
+@media (prefers-reduced-motion:reduce){.linkbar i{animation:none;width:100%}}

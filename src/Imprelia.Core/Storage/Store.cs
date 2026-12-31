@@ -81,6 +81,7 @@ public sealed class Store : IDisposable
         _db.Execute("CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, level TEXT NOT NULL, category TEXT NOT NULL, message TEXT NOT NULL, job INTEGER, printer TEXT NOT NULL DEFAULT '')");
         _db.Execute("CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, json TEXT NOT NULL)");
         _db.Execute("CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, json TEXT NOT NULL)");
+        _db.Execute("CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, json TEXT NOT NULL)");
         _db.Execute("PRAGMA user_version=1");
     }
 
@@ -225,6 +226,10 @@ public sealed class Store : IDisposable
         _db.Execute("UPDATE folders SET name=?,json=? WHERE id=?", f.Name, Json.Write(f), f.Id);
         return f.Id;
     }
+    public List<Device> Devices() => _db.Query("SELECT json FROM devices").Select(r => Json.Read<Device>((string)r[0]!)).ToList();
+    public void SaveDevice(Device d) => _db.Execute("INSERT INTO devices(id,json) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json", d.Id, Json.Write(d));
+    public void DeleteDevice(string id) => _db.Execute("DELETE FROM devices WHERE id=?", id);
+
     public void DeleteFolder(long id) => _db.Execute("DELETE FROM folders WHERE id=?", id);
 
     public void Checkpoint() => _db.Query("PRAGMA wal_checkpoint(TRUNCATE)");

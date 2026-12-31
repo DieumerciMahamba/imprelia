@@ -26,7 +26,7 @@ public sealed class PrintServer : IAsyncDisposable
     public int IppPort { get; set; } public int WebPort { get; set; }
     public bool AsService { get; init; }
     public event Action? SettingsChanged;
-    public Func<(int Port, string Print, string Problem)>? HttpsInfo;
+    public Func<(int Port, string Print, string Problem)>? HttpsInfo; public Func<(bool, string)>? InternetInfo;
     public void RaiseSettingsChanged() => SettingsChanged?.Invoke();
 
     readonly Dictionary<long, Job> _jobs = [];                 // travaux non termines, proteges par _gate
@@ -145,11 +145,11 @@ public sealed class PrintServer : IAsyncDisposable
     {
         var used = Interfaces.Used(Settings).Select(i => i.Address.ToString()).ToHashSet(); var ip = PreferredAddress();
         double free = 0; try { free = Math.Round(new DriveInfo(Path.GetPathRoot(Path.GetFullPath(Store.Folder))!).AvailableFreeSpace / 1e9, 1); } catch { }
-        Me.Refresh(); var h = HttpsInfo?.Invoke() ?? (0, "", "");
+        Me.Refresh(); var h = HttpsInfo?.Invoke() ?? (0, "", ""); var net = InternetInfo?.Invoke() ?? (false, "");
         return new ServerInfo
         {
             Version = typeof(PrintServer).Assembly.GetName().Version?.ToString(3) ?? "", Machine = Environment.MachineName, HostName = Mdns.Host, Started = Started, AsService = AsService, DataFolder = Store.Folder, IppPort = IppPort, WebPort = WebPort,
-            WebUrl = $"http://{ip}:{WebPort}", WebUrlFriendly = $"http://{Mdns.Host}:{WebPort}", Announcing = Mdns.Running && Settings.AnnounceOnNetwork, MemoryMb = Me.WorkingSet64 / 1048576, FreeDiskGb = free, PortProblem = PortProblem, ManageUrl = h.Item1 > 0 ? $"https://{ip}:{h.Item1}" : "", Fingerprint = h.Item2,
+            WebUrl = $"http://{ip}:{WebPort}", WebUrlFriendly = $"http://{Mdns.Host}:{WebPort}", Announcing = Mdns.Running && Settings.AnnounceOnNetwork, MemoryMb = Me.WorkingSet64 / 1048576, FreeDiskGb = free, PortProblem = PortProblem, ManageUrl = h.Item1 > 0 ? $"https://{ip}:{h.Item1}" : "", Fingerprint = h.Item2, InternetReady = net.Item1, InternetProblem = net.Item2,
             Addresses = Interfaces.All().Select(i => new NetworkAddress(i.Name, i.Description, i.Address.ToString(), i.Mask.ToString(), used.Contains(i.Address.ToString()), i.Virtual, i.Index, i.Virtual ? "Virtuelle" : i.Kind, i.Gateway, i.Dns, i.Automatic, i.Address.ToString() == ip)).OrderByDescending(a => a.Main).ThenBy(a => a.Virtual).ToList()
         };
     }
