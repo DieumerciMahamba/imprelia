@@ -8,6 +8,8 @@ namespace Imprelia.App;
 
 public sealed class App : Application
 {
+    /// <summary>Windows se ferme ou Imprelia se met a jour : les documents en apercu restent, ils se rouvriront.</summary>
+    public static bool Ending;
     public static bool Quitting; static Forms.NotifyIcon? _tray; static bool _told; static readonly HashSet<long> Opened = [], Asked = [], Mine = []; static bool _first = true;
     static string Channel => $"Imprelia.App.{Environment.UserName}.{AppPaths.Pipe}";
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
@@ -23,7 +25,7 @@ public sealed class App : Application
             // Deja ouvert : on lui passe la demande.
             try { AllowSetForegroundWindow(-1); using var p = new NamedPipeClientStream(".", Channel, PipeDirection.Out, PipeOptions.CurrentUserOnly); p.Connect(3000); using var w = new StreamWriter(p); w.Write(Json.Write(args)); } catch (Exception e) when (e is TimeoutException or IOException) { } return 0;
         }
-        var app = new App(); app.Look(); app.ShutdownMode = ShutdownMode.OnExplicitShutdown; app.DispatcherUnhandledException += (_, e) => { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "imprelia-interface.txt"), $"{DateTime.Now:s}\n{e.Exception}\n\n"); } catch (IOException) { } App.Main2()?.Dispatcher.BeginInvoke(() => Imprelia.App.Main.Toast("Une action a échoué : " + e.Exception.Message, true)); e.Handled = true; };
+        var app = new App(); app.Look(); app.ShutdownMode = ShutdownMode.OnExplicitShutdown; app.SessionEnding += (_, _) => Ending = true; app.DispatcherUnhandledException += (_, e) => { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "imprelia-interface.txt"), $"{DateTime.Now:s}\n{e.Exception}\n\n"); } catch (IOException) { } App.Main2()?.Dispatcher.BeginInvoke(() => Imprelia.App.Main.Toast("Une action a échoué : " + e.Exception.Message, true)); e.Handled = true; };
         var win = new Main(); Tray(); Api.Changed += Watch; _ = Api.Follow(a => app.Dispatcher.BeginInvoke(a)); _ = Listen(a => app.Dispatcher.BeginInvoke(() => Take(a))); if (!args.Contains("--discret")) win.Show(); Take(args.Where(a => a != "--discret").ToArray(), false); app.Run(); _tray?.Dispose(); return 0;
     }
     static Main? Main2() => Imprelia.App.Main.I;

@@ -3,7 +3,9 @@
   <Product Id="*" Name="Imprelia" Language="1036" Version="$(var.Version)" Manufacturer="Imprelia" UpgradeCode="6E0C5C0B-3E0B-4B39-9C53-5E0B8D1F7A21">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" Description="Serveur d'impression" />
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Une version plus récente d'Imprelia est déjà installée." Schedule="afterInstallInitialize" />
-    <Condition Message="Imprelia demande Windows 10 ou 11, en 64 bits."><![CDATA[Installed OR (VersionNT64 AND WindowsBuild >= 17763)]]></Condition>
+    <!-- Windows Installer annonce toujours 9600 sur Windows 10 et 11 : le vrai numero est dans le registre. -->
+    <Property Id="VRAIBUILD"><RegistrySearch Id="Build" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Win64="yes" /></Property>
+    <Condition Message="Imprelia demande Windows 10 ou 11, en 64 bits."><![CDATA[Installed OR (VersionNT64 AND VRAIBUILD >= 17763)]]></Condition>
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
     <Icon Id="imprelia.ico" SourceFile="$(var.Root)\src\Shared\imprelia.ico" /><Property Id="ARPPRODUCTICON" Value="imprelia.ico" />
 
@@ -42,7 +44,7 @@
 
     <util:CloseApplication Id="Close" Target="Imprelia.exe" CloseMessage="no" EndSessionMessage="yes" TerminateProcess="0" Timeout="3" RebootPrompt="no" />
     <CustomAction Id="Prepare" FileKey="Engine.exe" ExeCommand="admin install" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="Printers" FileKey="Engine.exe" ExeCommand="admin printers-local" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="Printers" FileKey="Engine.exe" ExeCommand="admin printers-install" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="Clean" FileKey="Engine.exe" ExeCommand="admin uninstall" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="OpenApp" FileKey="App.exe" ExeCommand="" Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>

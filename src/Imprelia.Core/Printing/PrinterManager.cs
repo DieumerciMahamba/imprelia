@@ -78,7 +78,7 @@ public sealed class PrinterManager(Store store, Func<Settings> settings, Action<
                     fresh = new PrinterLive { Status = st, Message = msg, Reasons = why, Source = "windows", ForeignJobs = Math.Max(0, w.Jobs - Live(p.Id).ActiveJobs) };
                     var host = HostOf(w);
                     if (host.Length > 0 && host != p.Host) { p = p with { Host = host }; store.SavePrinter(p); _cfg[p.Id] = p; }
-                    if (p.Host.Length > 0 && st is not (PrinterStatus.Offline or PrinterStatus.Paused)) fresh = await Network(p, fresh, ct);
+                    if (p.Host.Length > 0 && st is not (PrinterStatus.Offline or PrinterStatus.Paused)) fresh = await Network(p, fresh, RawPort(w.Port), ct);
                 }
             }
             else fresh = await Ipp(p, ct);
@@ -99,7 +99,7 @@ public sealed class PrinterManager(Store store, Func<Settings> settings, Action<
     }
 
     /// <summary>Windows croit souvent "prete" une imprimante reseau eteinte : on verifie, et on complete par SNMP.</summary>
-    async Task<PrinterLive> Network(PrinterConfig p, PrinterLive basis, CancellationToken ct)
+    async Task<PrinterLive> Network(PrinterConfig p, PrinterLive basis, int raw, CancellationToken ct)
     {
         if (!IPAddress.TryParse(p.Host, out var ip)) return basis;
         var active = Live(p.Id).ActiveJobs > 0;
@@ -117,8 +117,12 @@ public sealed class PrinterManager(Store store, Func<Settings> settings, Action<
             // Une erreur signalee par Windows l'emporte sur un "prete" SNMP.
             return basis.Status == PrinterStatus.Error && s.Status is PrinterStatus.Ready ? basis : s with { ForeignJobs = basis.ForeignJobs };
         }
-        var up = await Reachable(ip, [9100, 631, 80, 515, 443], ct);
-        if (!up) up = await Reachable(ip, [9100, 631, 80], ct); // un paquet perdu en Wi-Fi ne suffit pas
+        int[] ports = raw > 0 ? [raw] : [9100, 631, 515, 80, 443];
+        var probe = await Probe(ip, ports, ct);
+        if (probe is false) probe = await Probe(ip, ports, ct); // un paquet perdu en Wi-Fi ne suffit pas
+        if (probe is true) _accepted[p.Id] = DateTime.UtcNow;
+        // Un appareil qui refuse l'impression n'est pas l'imprimante (autre reseau, meme adresse), sauf si elle acceptait juste avant : elle sert alors un autre poste.
+        var up = probe ?? (active || _accepted.TryGetValue(p.Id, out var last) && DateTime.UtcNow - last < TimeSpan.FromMinutes(3));
         _reach[p.Id] = (DateTime.UtcNow, up);
         return up ? basis : Off(basis);
         static PrinterLive Off(PrinterLive b) => b with { Status = PrinterStatus.Offline, Message = "Ne répond pas sur le réseau", Reasons = ["hors-ligne"] };
@@ -148,13 +152,22 @@ public sealed class PrinterManager(Store store, Func<Settings> settings, Action<
         }
     }
 
-    public static async Task<bool> Reachable(IPAddress ip, int[] ports, CancellationToken ct)
+    readonly ConcurrentDictionary<string, DateTime> _accepted = new();
+    /// <summary>Vrai si l'appareil accepte l'impression sur un de ces ports.</summary>
+    public static async Task<bool> Reachable(IPAddress ip, int[] ports, CancellationToken ct) => await Probe(ip, ports, ct) is true;
+
+    /// <summary>Vrai : un port accepte. Nul : un appareil est la mais refuse tout. Faux : personne ne repond.</summary>
+    public static async Task<bool?> Probe(IPAddress ip, int[] ports, CancellationToken ct)
     {
-        using var c = CancellationTokenSource.CreateLinkedTokenSource(ct); c.CancelAfter(1500);
-        var t = ports.Select(async port => { using var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp); try { await s.ConnectAsync(ip, port, c.Token); return true; } catch (SocketException e) { return e.SocketErrorCode == SocketError.ConnectionRefused; } catch (OperationCanceledException) { return false; } }).ToList();
-        while (t.Count > 0) { var d = await Task.WhenAny(t); if (await d) return true; t.Remove(d); }
-        return false;
+        using var c = CancellationTokenSource.CreateLinkedTokenSource(ct); c.CancelAfter(2500);
+        var t = ports.Select(async port => { using var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp); try { await s.ConnectAsync(ip, port, c.Token); return (bool?)true; } catch (SocketException e) { return e.SocketErrorCode == SocketError.ConnectionRefused ? null : false; } catch (OperationCanceledException) { return false; } }).ToList();
+        bool? r = false;
+        while (t.Count > 0) { var d = await Task.WhenAny(t); var x = await d; if (x is true) return true; if (x is null) r = null; t.Remove(d); }
+        return r;
     }
+
+    /// <summary>Port d'une file "TCP/IP standard" de Windows, 0 pour les autres.</summary>
+    static int RawPort(string port) { try { using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\{port}"); return k?.GetValue("PortNumber") is int n and > 0 and < 65536 ? n : 0; } catch (Exception e) when (e is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return 0; } }
 
     /// <summary>Adresse IP d'une imprimante reseau installee dans Windows (port TCP/IP ou WSD).</summary>
     public static string HostOf(WindowsPrinter w)

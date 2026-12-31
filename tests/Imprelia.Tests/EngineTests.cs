@@ -72,13 +72,14 @@ public static class EngineTests
         await l.Wait(id, JobState.Completed, 40); Check.Equal("Seconde", l.J(id).PrinterName, "bascule"); Check.Equal(7, l.Sims[0].Jobs[0].State, "annulé sur la première"); Check.Equal(1, l.Sims[1].Done, "sorti une fois"); Check.Equal(2, l.J(id).Attempts.Count, "deux essais notés");
     }
 
-    [Test("imprimante éteinte pendant l'attente : bascule")]
+    [Test("statistiques par jour")]
     public static async Task Statistics()
     {
         await using var l = await Lab.Start(null, new SimPrinter("Seule")); var id = await l.Send(Samples.Pdf(l.Folder, 3)); await Check.Until(() => l.J(id).State == JobState.Completed, "imprimé");
         var x = l.S.Store.Stats(); Check.Equal(3, x.PagesToday, "faces du jour"); Check.Equal(3, x.Days.Single(d => d.Day == DateTime.Now.ToString("yyyy-MM-dd")).Pages, "graphique du jour"); Check.Equal(3, l.S.Snapshot().PagesMonth, "faces du mois dans l'accueil");
     }
 
+    [Test("imprimante éteinte pendant l'attente : bascule")]
     public static async Task PowerCut()
     {
         await using var l = await Lab.Start(null, new SimPrinter("Première") { PageMs = 4000 }, new SimPrinter("Seconde")); l.S.Printers.Save(l.S.Printers.All.First(p => p.Name == "Première") with { Priority = 5 });
@@ -180,6 +181,14 @@ public static class EngineTests
         }
         try { await Check.Until(() => a.Jobs.ToArray().Count(j => j.State == 9) >= n, $"{n} documents sortis", 60); await Task.Delay(1500); } finally { e.Kill(); e.WaitForExit(); }
         var done = a.Jobs.Where(j => j.State == 9).Select(j => j.Name.Split(" [")[0]).ToList(); Check.Equal(n, done.Distinct().Count(), "tous sortis"); Check.Equal(n, done.Count, "aucun en double"); using var x = new Storage.Store(dir); Check.True(x.ActiveJobs().Count <= 1, "file vidée");
+    }
+
+    [Test("un appareil qui refuse l'impression n'est pas pris pour une imprimante")]
+    public static async Task Refused()
+    {
+        var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); l.Start(); var port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+        Check.True(await PrinterManager.Probe(System.Net.IPAddress.Loopback, [port], default) is true, "port ouvert"); l.Stop();
+        Check.True(await PrinterManager.Probe(System.Net.IPAddress.Loopback, [port], default) is null, "refus reconnu"); Check.True(!await PrinterManager.Reachable(System.Net.IPAddress.Loopback, [port], default), "pas prête");
     }
 
     [Test("imprimante annoncée et trouvée par mDNS")]

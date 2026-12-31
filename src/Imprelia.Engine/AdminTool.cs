@@ -23,6 +23,16 @@ static class AdminTool
         return "Le moteur ne répond pas.";
     }
 
+    static int AfterInstall()
+    {
+        try { using var m = new Mutex(false, @"Global\_MSIExecute"); try { if (m.WaitOne(TimeSpan.FromMinutes(10))) m.ReleaseMutex(); } catch (AbandonedMutexException) { m.ReleaseMutex(); } } catch (UnauthorizedAccessException) { Thread.Sleep(30_000); }
+        var note = new StringWriter(); Console.SetError(note); var ok = false;
+        for (var i = 0; i < 5 && !ok; i++) { if (i > 0) Thread.Sleep(5000); note.WriteLine($"{DateTime.Now:G} essai {i + 1}"); ok = Say(LocalPrinters().GetAwaiter().GetResult()) == 0; }
+        note.WriteLine(ok ? "Imprimantes ajoutées à Windows." : "Abandon : le bouton « Ajouter à Windows » de la page Connecter fait la même chose.");
+        try { File.WriteAllText(Path.Combine(AppPaths.Data, "installation.txt"), note.ToString()); } catch (IOException) { }
+        return Ps("Unregister-ScheduledTask -TaskName 'Imprelia imprimantes' -Confirm:$false") | (ok ? 0 : 1);
+    }
+
     static int Say(string? err) { if (err is not null) Console.Error.WriteLine(err); return err is null ? 0 : 1; }
 
     public static int Run(string[] a)
@@ -43,15 +53,19 @@ static class AdminTool
             }
             // Retire ce qu'Imprelia a ajoute a Windows. Les documents et les reglages restent.
             case ["uninstall"]:
-                return Ps("Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; Get-Printer | Where-Object { $_.Comment -eq 'Imprelia' } | Remove-Printer; Get-SmbShare | Where-Object { $_.Description -eq 'Imprelia' } | Remove-SmbShare -Force");
+                return Ps("Get-ScheduledTask -TaskName 'Imprelia imprimantes' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false; Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; Get-Printer | Where-Object { $_.DriverName -eq 'Microsoft IPP Class Driver' -and $_.Comment -like 'Imprelia*' } | Remove-Printer; Get-SmbShare | Where-Object { $_.Description -eq 'Imprelia' } | Remove-SmbShare -Force");
+            // L'installateur n'a pas le droit d'ajouter une imprimante, meme sous le compte systeme : il confie ce travail a une tache qui s'efface.
+            case ["printers-install"]:
+                return Ps("$a = New-ScheduledTaskAction -Execute $env:IMP_EXE -Argument 'admin printers-task'; $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 20); Register-ScheduledTask -TaskName 'Imprelia imprimantes' -Action $a -Settings $s -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -RunLevel Highest) -Force | Out-Null; Start-ScheduledTask -TaskName 'Imprelia imprimantes'", ("IMP_EXE", Environment.ProcessPath!));
+            case ["printers-task"]: return AfterInstall();
             case ["printers-local"]: return Say(LocalPrinters().GetAwaiter().GetResult());
             case ["firewall"]:
                 return Ps("Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name 'Imprelia-TCP' -DisplayName 'Imprelia' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol TCP -Profile Any -RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 | Out-Null; New-NetFirewallRule -Name 'Imprelia-UDP' -DisplayName 'Imprelia (découverte)' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol UDP -LocalPort 5353 -Profile Any -RemoteAddress LocalSubnet | Out-Null", ("IMP_EXE", Environment.ProcessPath!));
             case ["ip-auto", var idx] when int.TryParse(idx, out var i1): return Say(FixedAddress.Apply(new(i1, true)).GetAwaiter().GetResult());
             case ["ip-fix", var idx, var ip, var mask, var gw, var dns] when int.TryParse(idx, out var i2): return Say(FixedAddress.Apply(new(i2, false, ip, mask, gw, dns.Split(','))).GetAwaiter().GetResult());
-            // Ajoute nos imprimantes a la liste de Windows, avec le pilote deja fourni par Windows.
+            // Ajoute nos imprimantes a la liste de Windows, avec le pilote deja fourni par Windows. Elles n'y apparaissent qu'une seconde ou plus apres l'ajout.
             case ["printers-local", var port, var smart, var preview] when int.TryParse(port, out var ipp):
-                return Ps("$l = @(@($env:IMP_S, 'ipp/print'), @($env:IMP_V, 'ipp/print/apercu')); foreach ($x in $l) { if (-not $x[0]) { continue }; if (Get-Printer -Name $x[0] -ErrorAction SilentlyContinue) { continue }; $avant = @(Get-Printer | ForEach-Object Name); Add-Printer -IppURL ('ipp://127.0.0.1:' + $env:IMP_T + '/' + $x[1]); $neuf = Get-Printer | Where-Object { $avant -notcontains $_.Name } | Select-Object -First 1; if (-not $neuf) { throw 'Windows n a pas ajouté l imprimante.' }; Set-Printer -Name $neuf.Name -Comment 'Imprelia'; if ($neuf.Name -ne $x[0]) { Rename-Printer -Name $neuf.Name -NewName $x[0] } }", ("IMP_T", ipp.ToString()), ("IMP_S", smart), ("IMP_V", preview));
+                return Ps("$l = @(@($env:IMP_S, 'ipp/print'), @($env:IMP_V, 'ipp/print/apercu')); foreach ($x in $l) { if (-not $x[0]) { continue }; if (Get-Printer -Name $x[0] -ErrorAction SilentlyContinue) { continue }; $avant = @(Get-Printer | ForEach-Object Name); Add-Printer -IppURL ('ipp://127.0.0.1:' + $env:IMP_T + '/' + $x[1]); $neuf = $null; for ($i = 0; $i -lt 60 -and -not $neuf; $i++) { if ($i) { Start-Sleep -Milliseconds 500 }; $neuf = Get-Printer | Where-Object { $avant -notcontains $_.Name } | Select-Object -First 1 }; if (-not $neuf) { throw 'Windows n a pas ajouté l imprimante.' }; Set-Printer -Name $neuf.Name -Comment 'Imprelia'; if ($neuf.Name -ne $x[0]) { Rename-Printer -Name $neuf.Name -NewName $x[0] } }", ("IMP_T", ipp.ToString()), ("IMP_S", smart), ("IMP_V", preview));
             case ["spooler"]: return Ps("Restart-Service Spooler -Force");
             case ["service-start"]: return Ps("Start-Service Imprelia");
             case ["service-restart"]: return Ps("Restart-Service Imprelia -Force");
