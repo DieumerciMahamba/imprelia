@@ -1,4 +1,4 @@
-# Fabrique out\Imprelia-<version>.msi : programmes + runtime .NET prive. Ne publie rien et n'installe rien.
+﻿# Fabrique out\Imprelia-<version>.msi : programmes + runtime .NET prive. Ne publie rien et n'installe rien.
 # Wix : dossier de WiX Toolset 3.11 (candle.exe, light.exe). Signataire : empreinte du certificat de signature, facultative.
 param([string]$Wix = "$env:WIX\bin", [string]$Signataire = "", [string]$Runtime = "10.0.5", [string]$DotNet = "$env:ProgramFiles\dotnet", [switch]$SansCompiler)
 $ErrorActionPreference = 'Stop'; $root = Split-Path $PSScriptRoot -Parent; $src = "$root\out\pkg"; $obj = "$root\out\wix"
@@ -12,7 +12,7 @@ foreach ($f in 'Microsoft.NETCore.App', 'Microsoft.AspNetCore.App', 'Microsoft.W
 }
 function Signer([string[]]$f) {
     if (-not $Signataire) { return }; $c = Get-Item "Cert:\CurrentUser\My\$Signataire"
-    foreach ($x in $f) { $ok = $false; foreach ($n in 1..3) { $s = Set-AuthenticodeSignature -FilePath $x -Certificate $c -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'; if ($s.TimeStamperCertificate -and $s.SignerCertificate.Thumbprint -eq $Signataire) { $ok = $true; break }; Start-Sleep 2 }; if (-not $ok) { throw "signature de $x : $($s.StatusMessage)" } }
+    foreach ($x in $f) { $d = Get-AuthenticodeSignature $x; if ($d.TimeStamperCertificate -and $d.SignerCertificate.Thumbprint -eq $Signataire -and $d.Status -ne 'HashMismatch') { continue }; $ok = $false; foreach ($n in 1..3) { $s = Set-AuthenticodeSignature -FilePath $x -Certificate $c -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'; if ($s.TimeStamperCertificate -and $s.SignerCertificate.Thumbprint -eq $Signataire) { $ok = $true; break }; Start-Sleep 2 }; if (-not $ok) { throw "signature de $x : $($s.StatusMessage)" } }
 }
 Signer (Get-ChildItem $src -File | Where-Object { $_.Name -like 'Imprelia*' -and $_.Extension -in '.exe', '.dll' } | ForEach-Object FullName)
 # Liste des fichiers pour WiX.

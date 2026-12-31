@@ -27,5 +27,7 @@ public static class ReleaseTests
         Check.True(ReleaseFile.Problem(own, Sha(own), new string('0', 40))!.Contains("Mercy"), "autre signataire"); Check.True(ReleaseFile.Problem(own, Sha(own), who) is null, "bon signataire");
         // Un octet change apres la signature : le certificat est toujours lisible, mais la signature ne correspond plus.
         var b = File.ReadAllBytes(own); b[b.Length / 2] ^= 1; File.WriteAllBytes(own, b); Check.True(ReleaseFile.Problem(own, Sha(own), who)!.Contains("abîmée"), "fichier retouché");
+        // Avant une publication : IMPRELIA_MSI designe l'installateur signe a controler, comme le fera l'application.
+        if (Environment.GetEnvironmentVariable("IMPRELIA_MSI") is { Length: > 0 } msi) { var bad = ReleaseFile.Problem(msi, Sha(msi), "A393A7E52EC175A98302452A679F49080597284B"); Check.True(bad is null, $"installateur : {bad}"); Console.WriteLine("        installateur accepté"); }
     }
 }

@@ -46,9 +46,10 @@
     </Feature>
 
     <util:CloseApplication Id="Close" Target="Imprelia.exe" CloseMessage="no" EndSessionMessage="yes" TerminateProcess="0" Timeout="3" RebootPrompt="no" />
-    <CustomAction Id="Prepare" FileKey="Engine.exe" ExeCommand="admin install" Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="Printers" FileKey="Engine.exe" ExeCommand="admin printers-install" Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="Clean" FileKey="Engine.exe" ExeCommand="admin uninstall" Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- Etapes invisibles : une fenetre de console fermee par la personne annulerait toute l'installation. -->
+    <SetProperty Id="Prepare" Value="&quot;[INSTALLDIR]Imprelia.Engine.exe&quot; admin install" Before="Prepare" Sequence="execute" /><CustomAction Id="Prepare" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="Printers" Value="&quot;[INSTALLDIR]Imprelia.Engine.exe&quot; admin printers-install" Before="Printers" Sequence="execute" /><CustomAction Id="Printers" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="Clean" Value="&quot;[INSTALLDIR]Imprelia.Engine.exe&quot; admin uninstall" Before="Clean" Sequence="execute" /><CustomAction Id="Clean" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="OpenApp" FileKey="App.exe" ExeCommand="" Return="asyncNoWait" Impersonate="yes" />
     <InstallExecuteSequence>
       <Custom Action="Prepare" Before="StartServices">NOT (REMOVE="ALL")</Custom>
