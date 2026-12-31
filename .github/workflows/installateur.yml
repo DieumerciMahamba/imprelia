@@ -1,0 +1,32 @@
+# Essaie l'installateur d'une version (meme en brouillon) sur un Windows neuf : installation, service, mise a jour, desinstallation.
+name: Installateur
+on:
+  workflow_dispatch:
+    inputs: { version: { description: "Étiquette, par exemple v1.1.0", required: true } }
+permissions: { contents: write } # necessaire pour lire une version encore en brouillon
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Essai
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}", ETIQUETTE: "${{ inputs.version }}" }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Verifier($ok, $quoi) { if ($ok) { "ok    $quoi" } else { "ECHEC $quoi"; $script:echecs++ } }; $script:echecs = 0
+          function Poser($verbe, $journal) { $t = [Diagnostics.Stopwatch]::StartNew(); $p = Start-Process msiexec.exe -ArgumentList $verbe, $msi, '/qn', '/norestart', '/l*v', $journal -Wait -PassThru; "$verbe : code $($p.ExitCode) en $([int]$t.Elapsed.TotalSeconds) s"; if ($p.ExitCode) { Select-String -Path $journal -Pattern 'returned actual error|WixQuietExec|Error 1' | Select-Object -Last 20 | ForEach-Object Line }; $script:code = $p.ExitCode }
+          gh release download $env:ETIQUETTE -R $env:GITHUB_REPOSITORY -p '*.msi' -p 'SHA256SUMS.txt'
+          $msi = (Get-Item *.msi).FullName; $sha = (Get-FileHash $msi).Hash
+          Verifier ((Get-Content SHA256SUMS.txt -Raw) -match $sha) "empreinte"
+          $s = Get-AuthenticodeSignature $msi; Verifier ($s.SignerCertificate.Subject -like 'CN=Mercy Technology*' -and $s.Status -ne 'HashMismatch' -and $s.TimeStamperCertificate) "signature et date"
+          foreach ($tour in 'installation', 'reinstallation') {
+            Poser '/i' "$tour.log"; Verifier ($code -eq 0) $tour
+            $service = Get-CimInstance Win32_Service -Filter "Name='Imprelia'"; Verifier ($service.State -eq 'Running' -and $service.StartMode -eq 'Auto') "service démarré, automatique"
+            $page = $null; foreach ($i in 1..30) { try { $page = Invoke-WebRequest http://127.0.0.1:8631/ -UseBasicParsing; break } catch { Start-Sleep 2 } }; Verifier ($page.StatusCode -eq 200 -and $page.Content -match 'Imprelia') "page web servie"
+            Verifier (@(Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue).Count -ge 2) "règles du pare-feu"
+          }
+          foreach ($i in 1..30) { $l = @(Get-Printer | Where-Object Name -like 'Imprelia*'); if ($l.Count -ge 2) { break }; Start-Sleep 2 }; "info  imprimantes ajoutées à Windows : $(($l | ForEach-Object Name) -join ', ')"
+          Poser '/x' 'retrait.log'; Verifier ($code -eq 0) "désinstallation"
+          Verifier (-not (Get-Service Imprelia -ErrorAction SilentlyContinue)) "service retiré"; Verifier (-not (Test-Path "$env:ProgramFiles\Imprelia\Imprelia.exe")) "programmes retirés"; Verifier (@(Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue).Count -eq 0) "règles du pare-feu retirées"
+          if ($echecs) { throw "$echecs échec(s)" }
