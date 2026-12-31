@@ -1,0 +1,36 @@
+using System.Diagnostics;
+
+/// <summary>
+/// Actions qui demandent les droits d'administrateur. L'interface les lance avec la confirmation de Windows ;
+/// le service, lui, n'a jamais ces droits.
+/// </summary>
+static class AdminTool
+{
+    static int Ps(string script, params (string k, string v)[] vars)
+    {
+        // Les valeurs passent par l'environnement : aucun nom de dossier ne peut etre interprete comme une commande.
+        var i = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop'; try { " + script + "; exit 0 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        foreach (var (k, v) in vars) i.Environment[k] = v;
+        using var p = Process.Start(i)!; var err = p.StandardError.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) Console.Error.WriteLine(err.Trim()); return p.ExitCode;
+    }
+
+    public static int Run(string[] a)
+    {
+        switch (a)
+        {
+            case ["firewall"]:
+                return Ps("Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name 'Imprelia-TCP' -DisplayName 'Imprelia' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol TCP -Profile Any -RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 | Out-Null; New-NetFirewallRule -Name 'Imprelia-UDP' -DisplayName 'Imprelia (découverte)' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol UDP -LocalPort 5353 -Profile Any -RemoteAddress LocalSubnet | Out-Null", ("IMP_EXE", Environment.ProcessPath!));
+            case ["spooler"]: return Ps("Restart-Service Spooler -Force");
+            case ["service-start"]: return Ps("Start-Service Imprelia");
+            case ["service-restart"]: return Ps("Restart-Service Imprelia -Force");
+            // Droits du service sur un dossier choisi par la personne (lecture ou modification).
+            case ["grant", var path, "read" or "write"]:
+                return Ps("$r = if ($env:IMP_W -eq 'write') { 'Modify' } else { 'ReadAndExecute' }; $acl = Get-Acl -LiteralPath $env:IMP_P; $who = New-Object Security.Principal.SecurityIdentifier 'S-1-5-19'; $acl.SetAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($who, $r, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); Set-Acl -LiteralPath $env:IMP_P -AclObject $acl", ("IMP_P", path), ("IMP_W", a[2]));
+            // Partage Windows : comptes = liste separee par |, droits Read ou Change.
+            case ["share", var name, var path, "Read" or "Change", var accounts]:
+                return Ps("$l = $env:IMP_A -split '\\|'; Get-SmbShare -Name $env:IMP_N -ErrorAction SilentlyContinue | Where-Object { $_.Path -ne $env:IMP_P } | ForEach-Object { throw \"Un autre partage Windows porte déjà ce nom.\" }; if (Get-SmbShare -Name $env:IMP_N -ErrorAction SilentlyContinue) { Remove-SmbShare -Name $env:IMP_N -Force }; if ($env:IMP_R -eq 'Change') { New-SmbShare -Name $env:IMP_N -Path $env:IMP_P -ChangeAccess $l -Description 'Imprelia' | Out-Null; $n='Modify' } else { New-SmbShare -Name $env:IMP_N -Path $env:IMP_P -ReadAccess $l -Description 'Imprelia' | Out-Null; $n='ReadAndExecute' }; $acl = Get-Acl -LiteralPath $env:IMP_P; foreach ($u in $l) { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($u, $n, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }; Set-Acl -LiteralPath $env:IMP_P -AclObject $acl", ("IMP_N", name), ("IMP_P", path), ("IMP_R", a[3]), ("IMP_A", accounts));
+            case ["unshare", var name]: return Ps("Get-SmbShare -Name $env:IMP_N | Where-Object { $_.Description -eq 'Imprelia' } | Remove-SmbShare -Force", ("IMP_N", name));
+            default: Console.Error.WriteLine("Commande inconnue."); return 2;
+        }
+    }
+}

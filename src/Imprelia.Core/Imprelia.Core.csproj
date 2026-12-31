@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Imprelia</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+    <EmbeddedResource Include="Web\site\**\*" LogicalName="site/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+    <InternalsVisibleTo Include="Imprelia.Tests" />
+  </ItemGroup>
+</Project>

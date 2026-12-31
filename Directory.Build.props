@@ -1,0 +1,25 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Product>Imprelia</Product>
+    <Company>Imprelia</Company>
+    <Copyright>Imprelia</Copyright>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CA1416;WFO0003;CS8981</NoWarn>
+    <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NuGetAudit>false</NuGetAudit>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <RuntimeIdentifier Condition="'$(OutputType)'!='Library'">win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <!-- Runtime .NET prive livre a cote des programmes : rien a installer sur le PC de destination. -->
+    <AppHostDotNetSearch>AppRelative;Global</AppHostDotNetSearch>
+    <AppHostRelativeDotNet>runtime</AppHostRelativeDotNet>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+</Project>

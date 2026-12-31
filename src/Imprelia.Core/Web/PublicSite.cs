@@ -1,0 +1,210 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using Imprelia.Ipp;
+using Imprelia.Net;
+using Imprelia.Printing;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Logging;
+
+namespace Imprelia.Web;
+
+/// <summary>Ce qui est visible du reseau : les imprimantes (IPP) et la page web d'envoi.</summary>
+public sealed class PublicSite(PrintServer server, IppServer ipp)
+{
+    WebApplication? _app; readonly SemaphoreSlim _gate = new(1); (int, int) _ports; readonly Files _files = new(server.Store);
+    sealed record Session(string Person, DateTime Until);
+    readonly ConcurrentDictionary<string, Session> _sessions = new(); readonly ConcurrentDictionary<string, (int n, DateTime until)> _fails = new(); readonly ConcurrentDictionary<string, DateTime> _codes = new();
+
+    /// <summary>Ouvre les ports. Si 631 est deja pris, un port de secours est utilise et signale.</summary>
+    public async Task Apply()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var s = server.Settings; if (_app is not null && _ports == (s.IppPort, s.WebPort)) return;
+            if (_app is not null) { await _app.StopAsync(new CancellationTokenSource(3000).Token); await _app.DisposeAsync(); _app = null; }
+            _ports = (s.IppPort, s.WebPort); int a = Free(s.IppPort, [8632, 8633, 8634], s.WebPort), b = Free(s.WebPort, [8641, 8642, 8643], a);
+            server.PortProblem = a != s.IppPort ? $"Le port {s.IppPort} est utilisé par un autre programme : les imprimantes sont partagées sur le port {a}." : b != s.WebPort ? $"Le port {s.WebPort} est utilisé par un autre programme : la page web est sur le port {b}." : "";
+            if (server.PortProblem.Length > 0) server.Log("attention", "réseau", server.PortProblem);
+            server.IppPort = a; server.WebPort = b;
+            var app = Build(a, b); await app.StartAsync(); _app = app; server.Touch();
+        }
+        catch { _ports = default; throw; }
+        finally { _gate.Release(); }
+    }
+
+    static int Free(int wanted, int[] spare, int not)
+    {
+        foreach (var p in new[] { wanted }.Concat(spare)) { if (p == not) continue; try { using var l = new System.Net.Sockets.TcpListener(IPAddress.IPv6Any, p) { ExclusiveAddressUse = true }; l.Server.DualMode = true; l.Start(); return p; } catch (System.Net.Sockets.SocketException) { } }
+        return wanted;
+    }
+
+    public async Task Stop() { if (_app is { } a) { _app = null; await a.StopAsync(new CancellationTokenSource(3000).Token); await a.DisposeAsync(); } }
+
+    WebApplication Build(int ippPort, int webPort)
+    {
+        var b = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory }); b.Logging.ClearProviders();
+        b.WebHost.ConfigureKestrel(k =>
+        {
+            k.AddServerHeader = false; k.Limits.MaxRequestBodySize = 2100L * 1048576; k.Limits.MaxConcurrentConnections = 400; k.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(20); k.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(60);
+            // Un telephone en Wi-Fi faible peut envoyer lentement : on tolere, mais pas une connexion morte.
+            k.Limits.MinRequestBodyDataRate = new MinDataRate(100, TimeSpan.FromSeconds(60)); k.Limits.Http2.MaxStreamsPerConnection = 20;
+            k.ListenAnyIP(ippPort, o => o.Protocols = HttpProtocols.Http1); k.ListenAnyIP(webPort, o => o.Protocols = HttpProtocols.Http1);
+        });
+        var app = b.Build();
+        app.Use(async (c, next) =>
+        {
+            if (server.Settings.LocalNetworkOnly && !Interfaces.IsLocalNetwork(c.Connection.RemoteIpAddress)) { c.Response.StatusCode = 403; return; }
+            c.Response.Headers.XContentTypeOptions = "nosniff"; c.Response.Headers.XFrameOptions = "DENY"; c.Response.Headers["Referrer-Policy"] = "no-referrer";
+            c.Response.Headers.ContentSecurityPolicy = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
+            await next();
+        });
+        app.Run(Route); return app;
+    }
+
+    static readonly Assembly Me = typeof(PublicSite).Assembly;
+    static async Task Asset(HttpContext c, string name)
+    {
+        await using var s = Me.GetManifestResourceStream("site/" + name); if (s is null) { c.Response.StatusCode = 404; return; }
+        c.Response.ContentType = Path.GetExtension(name) switch { ".html" => "text/html; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".png" => "image/png", ".svg" => "image/svg+xml", _ => "application/octet-stream" };
+        c.Response.Headers.CacheControl = name.EndsWith(".png") ? "max-age=86400" : "no-cache"; await s.CopyToAsync(c.Response.Body);
+    }
+
+    async Task Route(HttpContext c)
+    {
+        var path = c.Request.Path.Value ?? "/";
+        if (HttpMethods.IsPost(c.Request.Method) && !path.StartsWith("/api/")) { await ipp.Handle(c); return; }
+        if (path.StartsWith("/icone-") && path.EndsWith(".png")) { await Asset(c, path[1..]); return; }
+        if (!server.Settings.WebEnabled) { c.Response.StatusCode = 404; return; }
+        if (path.StartsWith("/api/")) { await Api(c, path[5..].Trim('/')); return; }
+        if (!HttpMethods.IsGet(c.Request.Method)) { c.Response.StatusCode = 405; return; }
+        if (path == "/" || path.StartsWith("/ipp")) { await Asset(c, "index.html"); return; }
+        await Asset(c, path is "/app.js" or "/app.css" or "/icone.svg" ? path[1..] : "?");
+    }
+
+    static string Ip(HttpContext c) => (c.Connection.RemoteIpAddress is { } a ? a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a : IPAddress.None).ToString();
+    static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    static void Cookie(HttpContext c, string n, string v, TimeSpan life) => c.Response.Cookies.Append(n, v, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, Path = "/", MaxAge = life });
+
+    /// <summary>Le nom demande doit etre celui du serveur : empeche une page Internet de se faire passer pour nous.</summary>
+    bool KnownHost(string h) => IPAddress.TryParse(h.Trim('[', ']'), out _) || h.Equals("localhost", StringComparison.OrdinalIgnoreCase) || h.Equals(server.Mdns.Host, StringComparison.OrdinalIgnoreCase) || h.Split('.')[0].Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+
+    Person? Who(HttpContext c)
+    {
+        if (c.Request.Cookies["impses"] is not { Length: > 0 } t || !_sessions.TryGetValue(t, out var s)) return null; if (s.Until < DateTime.UtcNow) { _sessions.TryRemove(t, out _); return null; }
+        return server.Store.FindPerson(s.Person) is { Blocked: false } p ? p : null;
+    }
+
+    void Throttle(string key) { if (_fails.TryGetValue(key, out var f) && f.n >= 8 && f.until > DateTime.UtcNow) throw new RefusedException("Trop d'essais. Réessayez dans quelques minutes.", "acces"); }
+    void Failed(string key) => _fails.AddOrUpdate(key, (1, DateTime.UtcNow.AddMinutes(10)), (_, f) => (f.until < DateTime.UtcNow ? 1 : f.n + 1, DateTime.UtcNow.AddMinutes(10)));
+
+    async Task Api(HttpContext c, string p)
+    {
+        c.Response.Headers.CacheControl = "no-store"; Task Reply(object v, int code = 200) { c.Response.StatusCode = code; c.Response.ContentType = "application/json; charset=utf-8"; return c.Response.WriteAsync(Json.Write(v)); }
+        if (!KnownHost(c.Request.Host.Host)) { await Reply(new ApiResult(false, "Adresse inconnue."), 421); return; }
+        var get = HttpMethods.IsGet(c.Request.Method);
+        if (!get && c.Request.Headers["X-Imprelia"] != "1") { await Reply(new ApiResult(false, "Demande refusée."), 403); return; }
+        try
+        {
+            var owner = c.Request.Cookies["imp"] ?? ""; if (owner.Length != 48) { owner = NewToken(); Cookie(c, "imp", owner, TimeSpan.FromDays(400)); }
+            var who = Who(c); var s = server.Settings; var ip = Ip(c); var q = c.Request.Query;
+            var needCode = s.WebAccessCodeHash.Length > 0 && who is null && !(c.Request.Cookies["impcode"] is { } ck && _codes.TryGetValue(ck, out var until) && until > DateTime.UtcNow);
+            if (p == "code")
+            {
+                Throttle(ip); if (s.WebAccessCodeHash.Length > 0 && !Secrets.Verify((await Body<Login>(c)).Password ?? "", s.WebAccessCodeHash)) { Failed(ip); throw new RefusedException("Code incorrect.", "acces"); }
+                var t = NewToken(); _codes[t] = DateTime.UtcNow.AddDays(30); Cookie(c, "impcode", t, TimeSpan.FromDays(30)); await Reply(new ApiResult(true)); return;
+            }
+            if (p == "login")
+            {
+                Throttle(ip); var l = await Body<Login>(c); var u = server.Store.FindPerson((l.Name ?? "").Trim());
+                if (u is null || u.PasswordHash.Length == 0 || !Secrets.Verify(l.Password ?? "", u.PasswordHash)) { Failed(ip); throw new RefusedException("Nom ou mot de passe incorrect.", "acces"); } if (u.Blocked) throw new RefusedException("Ce compte est bloqué.", "acces");
+                foreach (var old in _sessions.Where(x => x.Value.Until < DateTime.UtcNow)) _sessions.TryRemove(old.Key, out _);
+                var t = NewToken(); _sessions[t] = new Session(u.Name, DateTime.UtcNow.AddHours(12)); Cookie(c, "impses", t, TimeSpan.FromHours(12)); await Reply(new ApiResult(true)); return;
+            }
+            if (p == "logout") { if (c.Request.Cookies["impses"] is { } t) _sessions.TryRemove(t, out _); c.Response.Cookies.Delete("impses"); await Reply(new ApiResult(true)); return; }
+
+            bool Own(Job j) => j.OwnerToken.Length > 0 && j.OwnerToken == owner || who is not null && j.User.Equals(who.Name, StringComparison.CurrentCultureIgnoreCase) && j.Source == "web"; bool Mine(Job j) => Own(j) || j.Source == "reseau" && j.SourceAddress == ip;
+            object View(Job j) => new { j.Id, j.Name, j.User, j.State, j.StateText, j.Pages, copies = j.Options.Copies, j.PrinterName, j.ChoiceText, j.PagesPrinted, j.Created, j.Finished, needsPin = j.HasPin, canRelease = j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release, canCancel = !j.Finalized, preview = j.HasPreview && Own(j) && !j.HasPin, impressions = j.Impressions };
+            var parts = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+            if (p == "state")
+            {
+                if (needCode) { await Reply(new { server = s.ServerName, needCode = true }); return; }
+                var act = server.Active(); var queues = ipp.Queues();
+                await Reply(new
+                {
+                    server = s.ServerName, needCode = false, me = who?.Name, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
+                    color = queues[0].Color, duplex = queues[0].Duplex, media = queues[0].Media.Select(m => new { id = m, label = Media.Label(m) }), defaultMedia = queues[0].DefaultMedia,
+                    groups = s.Groups.Select(g => new { id = PrinterGroup.Prefix + g.Id, g.Name, release = g.Release }),
+                    printers = server.Printers.All.Where(x => x.Enabled && x.Shared).Select(x => new { x.Id, x.Name, color = x.CanColor, duplex = x.CanDuplex, server.Printers.Live(x.Id).Status, server.Printers.Live(x.Id).Message }),
+                    mine = act.Concat(server.RecentDone().TakeLast(30)).Where(Mine).OrderByDescending(j => j.Id).Take(20).Select(View), waiting = s.WebShowQueue ? act.Count(j => j.State is JobState.Queued or JobState.Processing or JobState.Printing) : (int?)null,
+                    folders = server.Store.Folders().Select(f => (f, r: Files.RightOf(f, who))).Where(x => x.r != FolderRight.None).Select(x => new { x.f.Id, x.f.Name, right = x.r }), ippUrl = $"ipp://{c.Request.Host.Host}:{server.IppPort}/{IppServer.SmartPath}"
+                });
+                return;
+            }
+            if (needCode) throw new RefusedException("Entrez d'abord le code d'accès.", "acces");
+
+            if (p == "print" && !get)
+            {
+                var o = Json.Read<JobOptions>(q["options"].ToString() is { Length: > 0 } oj ? oj : "{}"); var pin = q["pin"].ToString(); if (pin.Length is > 0 and < 4) throw new RefusedException("Le code doit avoir au moins 4 caractères.");
+                var user = who?.Name ?? (q["user"].ToString().Trim() is { Length: > 0 } n && server.Store.FindPerson(n) is null ? n : q["user"].ToString().Trim().Length > 0 ? throw new RefusedException("Ce nom est protégé. Connectez-vous pour l'utiliser.") : $"Appareil {ip}");
+                var target = q["target"].ToString(); if (target.Length > 0 && server.Printers.Get(target) is not { Shared: true, Enabled: true } && s.Groups.All(g => PrinterGroup.Prefix + g.Id != target)) throw new RefusedException("Cette imprimante n'est pas partagée.");
+                var j = server.Create(q["name"].ToString(), user, "web", ip, target, o, pin, owner); await server.Receive(j.Id, c.Request.Body, c.RequestAborted); await Reply(new ApiResult(true, "", j.Id)); return;
+            }
+            if (parts is ["jobs", var ids, var act2] && long.TryParse(ids, out var id))
+            {
+                var j = server.Find(id); if (j is null || !Mine(j)) throw new RefusedException("Document introuvable.", "acces");
+                switch (act2)
+                {
+                    case "preview" when get: if (!Own(j) || j.HasPin || server.Preview(id) is not { } png) { c.Response.StatusCode = 404; return; } c.Response.ContentType = "image/png"; await c.Response.Body.WriteAsync(png); return;
+                    case "cancel" when !get: server.Act(id, new JobAction { Action = "cancel" }); await Reply(new ApiResult(true)); return;
+                    case "release" when !get: server.ReleaseWithPin(id, (await Body<Login>(c)).Password); await Reply(new ApiResult(true)); return;
+                }
+            }
+            if (parts is ["folders", var fs, var what] && long.TryParse(fs, out var fid))
+            {
+                var rel = q["path"].ToString();
+                switch (what)
+                {
+                    case "list" when get: await Reply(Files.List(_files.Need(fid, who, FolderRight.Read, FolderRight.Write), rel)); return;
+                    case "file" when get:
+                    {
+                        var file = Files.Resolve(_files.Need(fid, who, FolderRight.Read, FolderRight.Write).Path, rel); if (!File.Exists(file)) throw new RefusedException("Ce fichier n'existe plus.");
+                        c.Response.ContentType = "application/octet-stream"; c.Response.Headers.ContentDisposition = $"attachment; filename*=UTF-8''{Uri.EscapeDataString(Path.GetFileName(file))}"; c.Response.ContentLength = new FileInfo(file).Length; await c.Response.SendFileAsync(file); return;
+                    }
+                    case "upload" when !get: { var f = _files.Need(fid, who, FolderRight.Write, FolderRight.Deposit); var n = await Files.Save(f, Files.RightOf(f, who) == FolderRight.Deposit ? "" : rel, q["name"].ToString(), c.Request.Body, s.MaxFileMb * 1048576L * 4, c.RequestAborted); server.Log("info", "fichiers", $"{n} déposé dans « {f.Name} » par {who?.Name ?? ip}."); await Reply(new ApiResult(true, n)); return; }
+                    case "mkdir" when !get: { var f = _files.Need(fid, who, FolderRight.Write); Directory.CreateDirectory(Files.Resolve(f.Path, rel)); await Reply(new ApiResult(true)); return; }
+                    case "delete" when !get:
+                    {
+                        var f = _files.Need(fid, who, FolderRight.Write); var x = Files.Resolve(f.Path, rel); if (rel.Trim('/', '\\').Length == 0) throw new RefusedException("Impossible.");
+                        if (File.Exists(x)) File.Delete(x); else if (Directory.Exists(x)) { if (Directory.EnumerateFileSystemEntries(x).Any()) throw new RefusedException("Ce dossier n'est pas vide."); Directory.Delete(x); }
+                        server.Log("info", "fichiers", $"{Path.GetFileName(x)} supprimé de « {f.Name} » par {who?.Name ?? ip}."); await Reply(new ApiResult(true)); return;
+                    }
+                    case "print" when !get:
+                    {
+                        var file = Files.Resolve(_files.Need(fid, who, FolderRight.Read, FolderRight.Write).Path, rel); if (!File.Exists(file)) throw new RefusedException("Ce fichier n'existe plus.");
+                        await using var fs2 = File.OpenRead(file); var j = server.Create(Path.GetFileNameWithoutExtension(file), who?.Name ?? $"Appareil {ip}", "web", ip, "", new JobOptions(), null, owner); await server.Receive(j.Id, fs2, c.RequestAborted); await Reply(new ApiResult(true, "", j.Id)); return;
+                    }
+                }
+            }
+            await Reply(new ApiResult(false, "Demande inconnue."), 404);
+        }
+        catch (RefusedException e) { if (!c.Response.HasStarted) await Reply(new ApiResult(false, e.Message), e.Kind == "acces" ? 403 : e.Kind == "taille" ? 413 : 400); }
+        catch (UnauthorizedAccessException) { if (!c.Response.HasStarted) await Reply(new ApiResult(false, "Le serveur n'a pas accès à ce fichier."), 403); }
+        catch (System.Text.Json.JsonException) { if (!c.Response.HasStarted) await Reply(new ApiResult(false, "Demande illisible."), 400); }
+        catch (IOException) when (c.RequestAborted.IsCancellationRequested) { }
+        catch (IOException e) { if (!c.Response.HasStarted) await Reply(new ApiResult(false, e.Message), 409); }
+        catch (OperationCanceledException) { }
+    }
+
+    sealed record Login(string? Name, string? Password);
+    static async Task<T> Body<T>(HttpContext c)
+    {
+        if (c.Request.ContentLength is null or > 20000) throw new RefusedException("Demande illisible."); using var r = new StreamReader(c.Request.Body); return Json.Read<T>(await r.ReadToEndAsync());
+    }
+}
