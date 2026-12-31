@@ -13,7 +13,7 @@ public sealed class EngineHost : IAsyncDisposable
     public EngineHost(string data, bool service, bool admin = true)
     {
         Server = new PrintServer(data) { AsService = service }; Ipp = new IppServer(Server); Site = new PublicSite(Server, Ipp); Tunnel = new Tunnel(Server); _admin = new AdminApi(Server, Site, Tunnel); _adminOn = admin; Site.Manage = (c, p, w) => _admin.Route(c, p, w); Server.HttpsInfo = () => (Site.HttpsPort, Site.Fingerprint, Site.HttpsProblem);
-        Server.InternetInfo = () => (Tunnel.Connected, Tunnel.Problem); Server.SettingsChanged += Publish; Server.SettingsChanged += () => _ = Tunnel.Apply();
+        Server.InternetInfo = () => (Tunnel.Connected, Tunnel.Problem); Server.SettingsChanged += Publish; Server.SettingsChanged += () => _ = Tunnel.Apply(); if (service) Server.SettingsChanged += () => Awake.Set(Server.Settings.KeepAwake);
     }
 
     public async Task Start()
@@ -21,7 +21,7 @@ public sealed class EngineHost : IAsyncDisposable
         ThreadPool.SetMinThreads(32, 32); WorkerHost.Warm(); Server.Start();
         if (_adminOn) await _admin.Start();
         try { await Site.Apply(); } catch (Exception e) { Server.Log("erreur", "réseau", $"Le partage sur le réseau n'a pas démarré : {e.Message}"); _ = Retry(); }
-        Server.Mdns.Start(); Publish(); await Tunnel.Apply();
+        Server.Mdns.Start(); Publish(); await Tunnel.Apply(); if (Server.AsService) Awake.Set(Server.Settings.KeepAwake);
     }
 
     async Task Retry() { for (var i = 0; i < 1000; i++) { await Task.Delay(TimeSpan.FromSeconds(20)); try { await Site.Apply(); Publish(); Server.Log("ok", "réseau", "Le partage sur le réseau fonctionne de nouveau."); return; } catch { } } }
@@ -34,6 +34,15 @@ public sealed class EngineHost : IAsyncDisposable
     }
 
     public async ValueTask DisposeAsync() { await Tunnel.DisposeAsync(); await Site.Stop(); await _admin.Stop(); await Server.DisposeAsync(); }
+}
+
+/// <summary>Empeche la mise en veille automatique, comme un lecteur video. L'ecran, lui, peut s'eteindre.</summary>
+public static class Awake
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Reason { public uint Version, Flags; [MarshalAs(UnmanagedType.LPWStr)] public string Text; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern nint PowerCreateRequest(ref Reason r); [DllImport("kernel32.dll")] static extern bool PowerSetRequest(nint h, int type); [DllImport("kernel32.dll")] static extern bool PowerClearRequest(nint h, int type);
+    static nint _h; static bool _on; static readonly Lock Gate = new();
+    public static void Set(bool on) { lock (Gate) { if (on == _on) return; if (_h == 0) { var r = new Reason { Flags = 1, Text = "Serveur d'impression Imprelia" }; _h = PowerCreateRequest(ref r); if (_h is 0 or -1) { _h = 0; return; } } _on = on ? PowerSetRequest(_h, 1) : !PowerClearRequest(_h, 1); } }
 }
 
 /// <summary>Contrat minimal des services Windows, sans bibliotheque.</summary>

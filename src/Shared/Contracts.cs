@@ -355,6 +355,8 @@ public sealed record Settings
     public bool WebRequireLogin { get; set; }
     /// <summary>Gestion depuis un autre poste du reseau, par les personnes qui en ont le role.</summary>
     public bool RemoteManagement { get; set; } = true;
+    /// <summary>Un serveur en veille ne recoit plus rien.</summary>
+    public bool KeepAwake { get; set; } = true;
     /// <summary>Impression depuis Internet, par un relais, pour les appareils autorises un par un.</summary>
     public bool InternetAccess { get; set; } public string RelayUrl { get; set; } = ""; public string RelayKey { get; set; } = "";
     public int HttpsPort { get; set; } = 8643;

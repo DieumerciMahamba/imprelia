@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Product Id="*" Name="Imprelia" Language="1036" Version="$(var.Version)" Manufacturer="Imprelia" UpgradeCode="6E0C5C0B-3E0B-4B39-9C53-5E0B8D1F7A21">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" Description="Serveur d'impression" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Une version plus récente d'Imprelia est déjà installée." Schedule="afterInstallInitialize" />
+    <Condition Message="Imprelia demande Windows 10 ou 11, en 64 bits."><![CDATA[Installed OR (VersionNT64 AND WindowsBuild >= 17763)]]></Condition>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <Icon Id="imprelia.ico" SourceFile="$(var.Root)\src\Shared\imprelia.ico" /><Property Id="ARPPRODUCTICON" Value="imprelia.ico" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder"><Directory Id="INSTALLDIR" Name="Imprelia" /></Directory>
+      <Directory Id="ProgramMenuFolder" /><Directory Id="DesktopFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="Engine" Guid="*" Win64="yes">
+        <File Id="Engine.exe" Source="$(var.Src)\Imprelia.Engine.exe" KeyPath="yes" />
+        <ServiceInstall Id="Service" Name="Imprelia" DisplayName="Imprelia, serveur d'impression" Description="Reçoit, met en file et imprime les documents de tous les appareils, même sans session ouverte." Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT AUTHORITY\LocalService" Arguments="service" Vital="yes">
+          <ServiceDependency Id="Spooler" />
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" ResetPeriodInDays="1" RestartServiceDelayInSeconds="5" />
+        </ServiceInstall>
+        <ServiceControl Id="Control" Name="Imprelia" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="App" Guid="*" Win64="yes">
+        <File Id="App.exe" Source="$(var.Src)\Imprelia.exe" KeyPath="yes">
+          <Shortcut Id="Menu" Directory="ProgramMenuFolder" Name="Imprelia" Description="Serveur d'impression" WorkingDirectory="INSTALLDIR" Icon="imprelia.ico" Advertise="yes" />
+          <Shortcut Id="Desk" Directory="DesktopFolder" Name="Imprelia" Description="Serveur d'impression" WorkingDirectory="INSTALLDIR" Icon="imprelia.ico" Advertise="yes" />
+        </File>
+      </Component>
+      <Component Id="Run" Guid="0B0F6E5B-52C4-4E59-9A0E-6B2C5F0C3E11" Win64="yes"><RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Imprelia" Type="string" Value="&quot;[INSTALLDIR]Imprelia.exe&quot; --discret" KeyPath="yes" /></Component>
+      <?foreach Ext in pdf;txt;jpg;jpeg;png;bmp;gif;tif;tiff?>
+      <Component Id="Menu.$(var.Ext)" Guid="*" Win64="yes">
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.$(var.Ext)\shell\Imprelia"><RegistryValue Type="string" Value="Imprimer avec Imprelia" KeyPath="yes" /><RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]Imprelia.exe" /><RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]Imprelia.exe&quot; &quot;%1&quot;" /></RegistryKey>
+      </Component>
+      <?endforeach?>
+    </DirectoryRef>
+
+    <Feature Id="Tout" Title="Imprelia" Level="1">
+      <ComponentRef Id="Engine" /><ComponentRef Id="App" /><ComponentRef Id="Run" /><ComponentGroupRef Id="Fichiers" />
+      <?foreach Ext in pdf;txt;jpg;jpeg;png;bmp;gif;tif;tiff?><ComponentRef Id="Menu.$(var.Ext)" /><?endforeach?>
+    </Feature>
+
+    <util:CloseApplication Id="Close" Target="Imprelia.exe" CloseMessage="no" EndSessionMessage="yes" TerminateProcess="0" Timeout="3" RebootPrompt="no" />
+    <CustomAction Id="Prepare" FileKey="Engine.exe" ExeCommand="admin install" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="Printers" FileKey="Engine.exe" ExeCommand="admin printers-local" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="Clean" FileKey="Engine.exe" ExeCommand="admin uninstall" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="OpenApp" FileKey="App.exe" ExeCommand="" Return="asyncNoWait" Impersonate="yes" />
+    <InstallExecuteSequence>
+      <Custom Action="Prepare" Before="StartServices">NOT (REMOVE="ALL")</Custom>
+      <Custom Action="Printers" After="StartServices">NOT (REMOVE="ALL") AND NOT SANSIMPRIMANTES</Custom>
+      <Custom Action="Clean" After="StopServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" /><WixVariable Id="WixUIDialogBmp" Value="$(var.Root)\installer\accueil.bmp" /><WixVariable Id="WixUIBannerBmp" Value="$(var.Root)\installer\bandeau.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Ouvrir Imprelia" /><Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="9">1</Publish><Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="9">1</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenApp">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+    </UI>
+  </Product>
+</Wix>

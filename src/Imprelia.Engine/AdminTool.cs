@@ -15,6 +15,14 @@ static class AdminTool
         using var p = Process.Start(i)!; var err = p.StandardError.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) Console.Error.WriteLine(err.Trim()); return p.ExitCode;
     }
 
+    /// <summary>Demande au moteur ses noms et son port, puis ajoute ses imprimantes a la liste de Windows.</summary>
+    static async Task<string?> LocalPrinters()
+    {
+        using var h = new HttpClient(new SocketsHttpHandler { ConnectCallback = async (_, ct) => { var p = new System.IO.Pipes.NamedPipeClientStream(".", AppPaths.Pipe, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous); try { await p.ConnectAsync(5000, ct); return p; } catch { p.Dispose(); throw; } } }) { BaseAddress = new Uri("http://imprelia/"), Timeout = TimeSpan.FromSeconds(20) };
+        for (var i = 0; i < 12; i++) try { var s = Json.Read<Snapshot>(await h.GetStringAsync("live?since=0")); if (s.Server.IppPort > 0) return Do(["printers-local", s.Server.IppPort.ToString(), s.Settings.SmartPrinterName, s.Settings.EnablePreviewPrinter ? s.Settings.PreviewPrinterName : ""]) == 0 ? null : "Les imprimantes n'ont pas pu être ajoutées à Windows."; } catch (Exception e) when (e is HttpRequestException or TaskCanceledException or TimeoutException) { await Task.Delay(1500); }
+        return "Le moteur ne répond pas.";
+    }
+
     static int Say(string? err) { if (err is not null) Console.Error.WriteLine(err); return err is null ? 0 : 1; }
 
     public static int Run(string[] a)
@@ -28,13 +36,22 @@ static class AdminTool
     {
         switch (a)
         {
+            // Lance par l'installateur. Le dossier de donnees contient des documents : ni les autres comptes du PC ni le reseau ne le lisent.
+            case ["install"]:
+            {
+                var n = Ps("$d = $env:IMP_D; New-Item -ItemType Directory -Force $d | Out-Null; $a = New-Object Security.AccessControl.DirectorySecurity; $a.SetAccessRuleProtection($true, $false); $a.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544')); foreach ($x in @(@('S-1-5-18','FullControl'), @('S-1-5-32-544','FullControl'), @('S-1-5-19','Modify'))) { $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $x[0]), $x[1], 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }; Set-Acl -LiteralPath $d -AclObject $a", ("IMP_D", AppPaths.Data)); return Do(["firewall"]) | n;
+            }
+            // Retire ce qu'Imprelia a ajoute a Windows. Les documents et les reglages restent.
+            case ["uninstall"]:
+                return Ps("Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; Get-Printer | Where-Object { $_.Comment -eq 'Imprelia' } | Remove-Printer; Get-SmbShare | Where-Object { $_.Description -eq 'Imprelia' } | Remove-SmbShare -Force");
+            case ["printers-local"]: return Say(LocalPrinters().GetAwaiter().GetResult());
             case ["firewall"]:
                 return Ps("Get-NetFirewallRule -Name 'Imprelia*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name 'Imprelia-TCP' -DisplayName 'Imprelia' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol TCP -Profile Any -RemoteAddress LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 | Out-Null; New-NetFirewallRule -Name 'Imprelia-UDP' -DisplayName 'Imprelia (découverte)' -Direction Inbound -Action Allow -Program $env:IMP_EXE -Protocol UDP -LocalPort 5353 -Profile Any -RemoteAddress LocalSubnet | Out-Null", ("IMP_EXE", Environment.ProcessPath!));
             case ["ip-auto", var idx] when int.TryParse(idx, out var i1): return Say(FixedAddress.Apply(new(i1, true)).GetAwaiter().GetResult());
             case ["ip-fix", var idx, var ip, var mask, var gw, var dns] when int.TryParse(idx, out var i2): return Say(FixedAddress.Apply(new(i2, false, ip, mask, gw, dns.Split(','))).GetAwaiter().GetResult());
             // Ajoute nos imprimantes a la liste de Windows, avec le pilote deja fourni par Windows.
             case ["printers-local", var port, var smart, var preview] when int.TryParse(port, out var ipp):
-                return Ps("$l = @(@($env:IMP_S, 'ipp/print'), @($env:IMP_V, 'ipp/print/apercu')); foreach ($x in $l) { if (-not $x[0]) { continue }; if (Get-Printer -Name $x[0] -ErrorAction SilentlyContinue) { continue }; $avant = @(Get-Printer | ForEach-Object Name); Add-Printer -IppURL ('ipp://127.0.0.1:' + $env:IMP_T + '/' + $x[1]); $neuf = Get-Printer | Where-Object { $avant -notcontains $_.Name } | Select-Object -First 1; if (-not $neuf) { throw 'Windows n a pas ajouté l imprimante.' }; if ($neuf.Name -ne $x[0]) { Rename-Printer -Name $neuf.Name -NewName $x[0] } }", ("IMP_T", ipp.ToString()), ("IMP_S", smart), ("IMP_V", preview));
+                return Ps("$l = @(@($env:IMP_S, 'ipp/print'), @($env:IMP_V, 'ipp/print/apercu')); foreach ($x in $l) { if (-not $x[0]) { continue }; if (Get-Printer -Name $x[0] -ErrorAction SilentlyContinue) { continue }; $avant = @(Get-Printer | ForEach-Object Name); Add-Printer -IppURL ('ipp://127.0.0.1:' + $env:IMP_T + '/' + $x[1]); $neuf = Get-Printer | Where-Object { $avant -notcontains $_.Name } | Select-Object -First 1; if (-not $neuf) { throw 'Windows n a pas ajouté l imprimante.' }; Set-Printer -Name $neuf.Name -Comment 'Imprelia'; if ($neuf.Name -ne $x[0]) { Rename-Printer -Name $neuf.Name -NewName $x[0] } }", ("IMP_T", ipp.ToString()), ("IMP_S", smart), ("IMP_V", preview));
             case ["spooler"]: return Ps("Restart-Service Spooler -Force");
             case ["service-start"]: return Ps("Start-Service Imprelia");
             case ["service-restart"]: return Ps("Restart-Service Imprelia -Force");

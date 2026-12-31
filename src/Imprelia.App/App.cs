@@ -16,6 +16,7 @@ public sealed class App : Application
     public static int Main(string[] args)
     {
         if (args is ["--captures", var dir]) return Shots.Run(dir);
+        if (args.Contains("--discret") && !SettingsPage.AutoRun) return 0;
         using var one = new Mutex(true, "Local\\" + Channel, out var first);
         if (!first)
         {

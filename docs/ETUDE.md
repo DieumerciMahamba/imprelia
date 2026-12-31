@@ -22,7 +22,8 @@ iPhone, Android, Windows 10/11, macOS et Linux savent tous imprimer sur une impr
 | Moteur `Imprelia.Engine.exe service` | Service Windows « Service local » | Démarre sans session, relancé par Windows, peu de droits |
 | `Imprelia.Engine.exe worker` | Lit les PDF, charge les pilotes | Un pilote ou un PDF défectueux ne fait tomber que ce processus |
 | `Imprelia.exe` | Fenêtre et icône près de l'heure | On peut la fermer, l'impression continue |
-| `Imprelia.Engine.exe admin` | Pare-feu, partages Windows | Seule partie élevée, avec la confirmation de Windows |
+| `Imprelia.Relay` | Relais Internet, sur un serveur en ligne | Aveugle : ne voit que des octets chiffrés |
+| `Imprelia.Engine.exe admin` | Pare-feu, partages Windows, adresse IP | Seule partie élevée, avec la confirmation de Windows |
 
 ## Technologie retenue : C# / .NET 10, WPF, WiX
 - Déjà installés sur le PC de développement ; **aucune bibliothèque téléchargée** (PDF et SQLite viennent de Windows).
@@ -39,16 +40,18 @@ iPhone, Android, Windows 10/11, macOS et Linux savent tous imprimer sur une impr
 4. Si rien n'est disponible, le document attend ; il n'est pas perdu.
 
 ## Fonctions
-**Version 1 (indispensable)** : service permanent ; détection USB et réseau ; ajout et partage ; imprimante intelligente ;
-bascule ; file équitable entre les personnes ; groupes d'imprimantes ; état et encre ; page web d'envoi ; retrait sur code ;
-dossiers partagés avec droits ; historique, coûts, quotas ; journal et diagnostic ; dossier surveillé ; page d'essai.
+**Faites** : service permanent ; détection USB et réseau ; ajout en un clic ; imprimante intelligente et bascule ; « Imprelia Aperçu »
+(aperçu et réglages avant impression, depuis toutes les applications) ; file équitable, priorités, impression programmée ; groupes et
+préréglages ; livret, affiche, filigrane, plusieurs pages par feuille ; état et encre ; page web avec aperçu ; retrait sur code ; dossiers
+partagés avec droits ; comptes, rôles, quotas, coûts, historique et statistiques ; gestion chiffrée depuis un autre bureau ; impression
+depuis la maison (voir RELAIS.md) ; adresse IP fixe ou automatique ; dossier surveillé ; journal, diagnostic et réparations ; sauvegarde.
 
-**Version 2** : chiffrement (IPPS et HTTPS) ; Word et Excel sans passer par le PDF ; alertes par courriel ou Telegram ;
-plusieurs serveurs qui se relaient ; impression à distance hors du réseau ; administration depuis un autre PC.
-
-**Version 3** : comptes de l'annuaire de l'entreprise (Active Directory), badge, filigrane, numérisation vers un dossier.
+**À venir** : Word et Excel envoyés depuis un téléphone (aujourd'hui : enregistrer en PDF, ou imprimer depuis l'application) ;
+alertes par courriel ; plusieurs serveurs qui se relaient ; annuaire d'entreprise ; badge ; numérisation.
 
 ## Limites connues
-- Sur le réseau local, les documents circulent en clair en version 1, comme avec la plupart des imprimantes réseau.
+- Entre les appareils et le serveur, sur le réseau local, l'impression directe (IPP) circule en clair, comme avec la plupart des
+  imprimantes réseau. La gestion à distance et l'impression depuis la maison sont chiffrées.
 - Une imprimante USB dit peu de choses de son état : cela dépend de son pilote.
 - Les téléphones envoient un nom générique ; les quotas par personne sont fiables sur la page web avec mot de passe.
+- Le programme n'est pas signé : Windows affiche un avertissement à l'installation.
