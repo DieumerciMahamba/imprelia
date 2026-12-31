@@ -41,7 +41,7 @@ public static class U
     /// <summary>Colonnes : "auto", "*" ou "2*", separees par des espaces.</summary>
     public static Grid Cols(string def, params UIElement?[] k)
     {
-        var g = new Grid(); foreach (var d in def.Split(' ')) g.ColumnDefinitions.Add(new() { Width = (GridLength)new GridLengthConverter().ConvertFromInvariantString(d)! }); for (var i = 0; i < k.Length; i++) if (k[i] is { } e) g.Children.Add(e.At(i)); return g;
+        var g = new Row(); foreach (var d in def.Split(' ')) g.ColumnDefinitions.Add(new() { Width = (GridLength)new GridLengthConverter().ConvertFromInvariantString(d)! }); for (var i = 0; i < k.Length; i++) if (k[i] is { } e) g.Children.Add(e.At(i)); return g;
     }
     /// <summary>Champs repartis en colonnes qui s'adaptent a la largeur.</summary>
     public static Panel Fields(params UIElement?[] k) => new Flow().With(p => { foreach (var e in k) if (e is not null) p.Children.Add(e); });

@@ -65,7 +65,7 @@ public sealed class Scene : Grid
     }
     void Place()
     {
-        if (ActualWidth < 10) return; void Put(TextBlock t, Point p, double dy) { t.Width = Math.Clamp(ActualWidth / 7.2, 90, 200); Canvas.SetLeft(t, p.X - t.Width / 2); Canvas.SetTop(t, Math.Min(ActualHeight - 38 + dy, p.Y + dy)); } Put(_who, Flat(new(-3.3, 0, 1.5)), 6); foreach (var m in _machines.Values) { var p = Flat(new(m.X, 0, 1.5 * m.S)); Put(m.Name, p, 6); Put(m.State, p, 23); }
+        if (ActualWidth < 10) return; _labels.Visibility = ActualWidth < 520 ? Visibility.Collapsed : Visibility.Visible; void Put(TextBlock t, Point p, double dy) { t.Width = Math.Clamp(ActualWidth / 7.2, 90, 200); Canvas.SetLeft(t, p.X - t.Width / 2); Canvas.SetTop(t, Math.Min(ActualHeight - 38 + dy, p.Y + dy)); } Put(_who, Flat(new(-3.3, 0, 1.5)), 6); foreach (var m in _machines.Values) { var p = Flat(new(m.X, 0, 1.5 * m.S)); Put(m.Name, p, 6); Put(m.State, p, 23); }
     }
 
     /// <summary>Au plus quatre imprimantes : celles qui travaillent d'abord.</summary>

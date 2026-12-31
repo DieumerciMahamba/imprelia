@@ -1,0 +1,16 @@
+name: Essais
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet build src/Imprelia.App -nologo
+      - run: dotnet build tests/Imprelia.Tests -nologo
+      - run: dotnet run --no-build --project tests/Imprelia.Tests

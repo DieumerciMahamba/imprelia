@@ -10,8 +10,10 @@ namespace Imprelia.App;
 public sealed class HomePage : PageView
 {
     readonly Scene _scene = new(); readonly StackPanel _runs = new(), _todo = new(); readonly Flow _kpi = new() { Min = 150 }; readonly Dictionary<long, (TextBlock n, TextBlock st, Border bar)> _live = []; string _k = "";
-    public override UIElement Tools() => U.H(10, U.B("Imprimer un fichier", App.PickFiles, true, "\uE749"));
+    public override UIElement Tools() => U.H(10, U.B("Coller", App.Paste, false, "\uE77F").Tip("Imprimer ce qui est copié : image, texte ou fichiers (Ctrl + V)"), U.B("Imprimer un fichier", App.PickFiles, true, "\uE749"));
     public HomePage() { Add(_scene, _runs, _kpi, _todo); }
+    /// <summary>La scene laisse toujours voir la suite de la page.</summary>
+    public void Room(double w, double h) => _scene.Height = Math.Clamp(Math.Min(h * .42, w * .5), 170, 340);
     protected override void Draw(Snapshot s) { }
     public override void Update(Snapshot s, bool force = false)
     {
@@ -27,7 +29,7 @@ public sealed class HomePage : PageView
     }
     void Todo(Snapshot s)
     {
-        _todo.Children.Clear(); void Line(string glyph, string brush, string t, string b, Action go) => _todo.Children.Add(U.Card(U.Cols("auto * auto", U.Glyph(glyph, 20, brush).M(0, 0, 14), U.T(t), U.B(b, go).M(12))).M(0, _todo.Children.Count > 0 ? 8 : 0));
+        _todo.Children.Clear(); if (Updates.Banner() is { } up) _todo.Children.Add(up); void Line(string glyph, string brush, string t, string b, Action go) => _todo.Children.Add(U.Card(U.Cols("auto * auto", U.Glyph(glyph, 20, brush).M(0, 0, 14), U.T(t), U.B(b, go).M(12))).M(0, _todo.Children.Count > 0 ? 8 : 0));
         foreach (var j in s.Jobs.Where(j => j.State == JobState.Attention).Take(3)) Line("\uE7BA", U.Bad, $"{(j.HasPin ? "Un document confidentiel" : j.Name)} attend votre décision. {j.StateText}", "Décider", () => Main.I!.Go("queue")); foreach (var p in s.Printers.Where(p => p.Config.Enabled && p.Live.Status is PrinterStatus.Error or PrinterStatus.Offline).Take(4)) Line("\uE7BA", U.Warn, $"{p.Config.Name} : {p.Live.Message.ToLowerInvariant()}", "Voir", () => Main.I!.Go("printers"));
         foreach (var p in s.Printers) if (p.Live.Supplies.Where(x => x.Level is >= 0 and <= 10).ToList() is { Count: > 0 } low) Line("\uE7BA", U.Warn, $"{p.Config.Name} : {string.Join(", ", low.Select(x => $"{x.Name.ToLowerInvariant()} {x.Level} %"))}", "Voir", () => Main.I!.Go("printers")); var add = s.Discovered.Count(d => d.Addable && !d.Ignored); if (add > 0) Line("\uE710", U.Blue, add == 1 ? "1 imprimante trouvée peut être ajoutée." : $"{add} imprimantes trouvées peuvent être ajoutées.", "Ajouter", () => Main.I!.Go("printers")); if (s.Server.PortProblem.Length > 0) Line("\uE7BA", U.Warn, s.Server.PortProblem, "Diagnostic", () => Main.I!.Go("health"));
     }

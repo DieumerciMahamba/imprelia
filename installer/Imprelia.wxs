@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
-  <Product Id="*" Name="Imprelia" Language="1036" Version="$(var.Version)" Manufacturer="Imprelia" UpgradeCode="6E0C5C0B-3E0B-4B39-9C53-5E0B8D1F7A21">
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" Description="Serveur d'impression" />
+  <Product Id="*" Name="Imprelia" Language="1036" Version="$(var.Version)" Manufacturer="Mercy Technology" UpgradeCode="6E0C5C0B-3E0B-4B39-9C53-5E0B8D1F7A21">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" Description="Imprelia, serveur d'impression" Manufacturer="Mercy Technology" Comments="© 2026 Mercy Technology. Licence MIT." />
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Une version plus récente d'Imprelia est déjà installée." Schedule="afterInstallInitialize" />
     <!-- Windows Installer annonce toujours 9600 sur Windows 10 et 11 : le vrai numero est dans le registre. -->
     <Property Id="VRAIBUILD"><RegistrySearch Id="Build" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Win64="yes" /></Property>
     <Condition Message="Imprelia demande Windows 10 ou 11, en 64 bits."><![CDATA[Installed OR (VersionNT64 AND VRAIBUILD >= 17763)]]></Condition>
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
     <Icon Id="imprelia.ico" SourceFile="$(var.Root)\src\Shared\imprelia.ico" /><Property Id="ARPPRODUCTICON" Value="imprelia.ico" />
+    <Property Id="ARPCONTACT" Value="Mercy Technology, mercytechcorp@gmail.com" /><Property Id="ARPHELPTELEPHONE" Value="WhatsApp +243 895 999 082" /><Property Id="ARPHELPLINK" Value="https://wa.me/243895999082" /><Property Id="ARPURLINFOABOUT" Value="https://github.com/DieumerciMahamba/imprelia" /><Property Id="ARPURLUPDATEINFO" Value="https://github.com/DieumerciMahamba/imprelia/releases" /><Property Id="ARPCOMMENTS" Value="© 2026 Mercy Technology. Logiciel libre, licence MIT." />
+    <!-- La mise a jour lancee depuis l'application la rouvre a la fin. -->
+    <Property Id="ROUVRIR" Secure="yes" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder"><Directory Id="INSTALLDIR" Name="Imprelia" /></Directory>
@@ -51,6 +54,7 @@
       <Custom Action="Prepare" Before="StartServices">NOT (REMOVE="ALL")</Custom>
       <Custom Action="Printers" After="StartServices">NOT (REMOVE="ALL") AND NOT SANSIMPRIMANTES</Custom>
       <Custom Action="Clean" After="StopServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="OpenApp" After="InstallFinalize">ROUVRIR = 1 AND NOT (REMOVE="ALL")</Custom>
     </InstallExecuteSequence>
 
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" /><WixVariable Id="WixUIDialogBmp" Value="$(var.Root)\installer\accueil.bmp" /><WixVariable Id="WixUIBannerBmp" Value="$(var.Root)\installer\bandeau.bmp" />

@@ -12,6 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+    <EmbeddedResource Include="..\..\LICENSE" LogicalName="LICENSE" />
     <EmbeddedResource Include="..\Shared\imprelia.ico" LogicalName="imprelia.ico" />
     <EmbeddedResource Include="..\Imprelia.Core\Web\site\marque.png" LogicalName="marque.png" />
     <EmbeddedResource Include="..\Imprelia.Core\Web\site\icone-512.png" LogicalName="logo.png" />

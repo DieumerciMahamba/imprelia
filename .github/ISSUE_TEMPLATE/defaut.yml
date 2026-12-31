@@ -1,0 +1,14 @@
+name: Signaler un défaut
+description: Quelque chose ne marche pas
+labels: [bug]
+body:
+  - type: textarea
+    id: quoi
+    attributes: { label: Que s'est-il passé ?, description: "Ce que vous avez fait, ce que vous attendiez, ce que vous avez vu." }
+    validations: { required: true }
+  - type: input
+    id: imprimante
+    attributes: { label: Modèle de l'imprimante, placeholder: "EPSON L3150, en USB" }
+  - type: textarea
+    id: infos
+    attributes: { label: Informations techniques, description: "Dans Imprelia : À propos, Copier les informations techniques. Relisez-les avant de les publier." }

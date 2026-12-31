@@ -1,0 +1,11 @@
+name: Proposer une idée
+description: Une fonction qui vous manque
+labels: [enhancement]
+body:
+  - type: textarea
+    id: besoin
+    attributes: { label: Quel est le besoin ?, description: "La situation réelle, avec un exemple." }
+    validations: { required: true }
+  - type: textarea
+    id: solution
+    attributes: { label: Comment l'imaginez-vous ? }

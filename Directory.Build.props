@@ -1,9 +1,13 @@
 <Project>
   <PropertyGroup>
-    <Version>1.0.1</Version>
+    <Version>1.1.0</Version>
     <Product>Imprelia</Product>
-    <Company>Imprelia</Company>
-    <Copyright>Imprelia</Copyright>
+    <Authors>Mercy Technology</Authors>
+    <Description>Imprelia, serveur d'impression</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/DieumerciMahamba/imprelia</RepositoryUrl>
+    <Company>Mercy Technology</Company>
+    <Copyright>© 2026 Mercy Technology. Licence MIT.</Copyright>
     <TargetFramework>net10.0-windows</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

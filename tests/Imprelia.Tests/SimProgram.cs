@@ -9,7 +9,7 @@ public static class SimProgram
         if (a is ["bench"])
         {
             Console.WriteLine($"processeurs {Environment.ProcessorCount}");
-            foreach (var dir in new[] { Runner.Temp("bench"), @"E:\LOGICIELS\applic\imprelia\out\bench" })
+            foreach (var dir in new[] { Runner.Temp("bench"), Path.Combine(AppContext.BaseDirectory, "bench") })
             {
                 Directory.CreateDirectory(dir); using var s = new Store(dir); var w = Stopwatch.StartNew(); var j = new Job { Uuid = Guid.NewGuid().ToString("N") };
                 for (var i = 0; i < 100; i++) s.InsertJob(j); var t1 = w.ElapsedMilliseconds; w.Restart(); for (var i = 0; i < 100; i++) s.SaveJob(j); var t2 = w.ElapsedMilliseconds; w.Restart(); for (var i = 0; i < 100; i++) s.Log("info", "x", "y"); var t3 = w.ElapsedMilliseconds; w.Restart(); for (var i = 0; i < 20; i++) await s.Durable(); var t4 = w.ElapsedMilliseconds; w.Restart(); for (var i = 0; i < 20; i++) { s.Stats(); s.PagesByPrinter(); } var t5 = w.ElapsedMilliseconds; w.Restart();
