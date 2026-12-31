@@ -180,6 +180,8 @@ public sealed record Job
     public DateTime? Started { get; set; }
     public DateTime? Finished { get; set; }
     public DateTime? RetryAt { get; set; }
+    /// <summary>Impression programmee : pas avant cette heure (UTC).</summary>
+    public DateTime? NotBefore { get; set; }
 
     public bool Finalized => State is JobState.Completed or JobState.Failed or JobState.Canceled;
     /// <summary>Faces imprimees (pages du document x copies).</summary>
@@ -260,6 +262,11 @@ public sealed record Settings
     // Page web
     public bool WebEnabled { get; set; } = true;
     public bool WebShowQueue { get; set; } = true;
+    /// <summary>Gestion depuis un autre poste du reseau, par les personnes qui en ont le role.</summary>
+    public bool RemoteManagement { get; set; } = true;
+    public int HttpsPort { get; set; } = 8643;
+    /// <summary>Deconseille : le mot de passe des responsables circulerait en clair.</summary>
+    public bool AllowPlainManagement { get; set; }
     public string WebAccessCodeHash { get; set; } = "";
     /// <summary>Envoye par l'interface pour changer le code ; jamais enregistre.</summary>
     public string? NewWebAccessCode { get; set; }
@@ -271,8 +278,16 @@ public sealed record Settings
     public bool SetupDone { get; set; }
 }
 
+/// <summary>User : imprime. Operator : s'occupe de la file et des pannes. Manager : regle aussi les imprimantes et les personnes.</summary>
+public enum Role { User, Operator, Manager }
+
 public sealed record Person
 {
+    public Role Role { get; set; } = Role.User;
+    /// <summary>Service, classe ou bureau : sert aux statistiques.</summary>
+    public string Service { get; set; } = "";
+    /// <summary>Ses documents passent avant les autres (connexion exigee).</summary>
+    public bool Express { get; set; }
     public long Id { get; set; }
     public string Name { get; set; } = "";
     public string PasswordHash { get; set; } = "";
@@ -338,6 +353,8 @@ public sealed record ServerInfo
     public int WebPort { get; set; }
     public string WebUrl { get; set; } = "";
     public string WebUrlFriendly { get; set; } = "";
+    public string ManageUrl { get; set; } = "";
+    public string Fingerprint { get; set; } = "";
     public List<NetworkAddress> Addresses { get; set; } = [];
     public bool Announcing { get; set; }
     public long MemoryMb { get; set; }
@@ -360,6 +377,7 @@ public sealed record Stats
     public List<DayStat> Days { get; set; } = [];
     public List<NamedStat> Printers { get; set; } = [];
     public List<NamedStat> People { get; set; } = [];
+    public List<NamedStat> Services { get; set; } = [];
 }
 
 /// <summary>Tout ce que l'interface affiche en direct.</summary>
@@ -391,4 +409,10 @@ public sealed record JobAction
 public sealed record AddPrinterRequest(List<string> Keys);
 public sealed record AddByAddressRequest(string Address, string? Name);
 public sealed record SubmitFileRequest(string Path, string Target, JobOptions Options, string? Pin, string User);
+/// <summary>Sauvegarde des reglages (pas des documents).</summary>
+public sealed record Backup
+{
+    public string App { get; set; } = "Imprelia"; public int Format { get; set; } = 1; public DateTime At { get; set; } = DateTime.UtcNow;
+    public Settings Settings { get; set; } = new(); public List<PrinterConfig> Printers { get; set; } = []; public List<Person> People { get; set; } = []; public List<SharedFolder> Folders { get; set; } = [];
+}
 public sealed record ApiResult(bool Ok, string Message = "", long Id = 0);

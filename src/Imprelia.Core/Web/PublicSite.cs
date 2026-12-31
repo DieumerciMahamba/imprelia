@@ -16,8 +16,10 @@ namespace Imprelia.Web;
 /// <summary>Ce qui est visible du reseau : les imprimantes (IPP) et la page web d'envoi.</summary>
 public sealed class PublicSite(PrintServer server, IppServer ipp)
 {
-    WebApplication? _app; readonly SemaphoreSlim _gate = new(1); (int, int) _ports; readonly Files _files = new(server.Store);
-    sealed record Session(string Person, DateTime Until);
+    /// <summary>Gestion a distance : (demande, chemin, personne).</summary>
+    public Func<HttpContext, string[], Person, Task>? Manage; public int HttpsPort { get; private set; } public string Fingerprint { get; private set; } = ""; public string HttpsProblem { get; private set; } = "";
+    WebApplication? _app; readonly SemaphoreSlim _gate = new(1); (int, int, int) _ports; readonly Files _files = new(server.Store);
+    sealed record Session(string Person, DateTime Until, bool Encrypted);
     readonly ConcurrentDictionary<string, Session> _sessions = new(); readonly ConcurrentDictionary<string, (int n, DateTime until)> _fails = new(); readonly ConcurrentDictionary<string, DateTime> _codes = new();
 
     /// <summary>Ouvre les ports. Si 631 est deja pris, un port de secours est utilise et signale.</summary>
@@ -26,9 +28,9 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         await _gate.WaitAsync();
         try
         {
-            var s = server.Settings; if (_app is not null && _ports == (s.IppPort, s.WebPort)) return;
+            var s = server.Settings; if (_app is not null && _ports == (s.IppPort, s.WebPort, s.RemoteManagement ? s.HttpsPort : 0)) return;
             if (_app is not null) { await _app.StopAsync(new CancellationTokenSource(3000).Token); await _app.DisposeAsync(); _app = null; }
-            _ports = (s.IppPort, s.WebPort); int a = Free(s.IppPort, [8632, 8633, 8634], s.WebPort), b = Free(s.WebPort, [8641, 8642, 8643], a);
+            _ports = (s.IppPort, s.WebPort, s.RemoteManagement ? s.HttpsPort : 0); int a = Free(s.IppPort, [8632, 8633, 8634], s.WebPort), b = Free(s.WebPort, [8641, 8642, 8643], a);
             server.PortProblem = a != s.IppPort ? $"Le port {s.IppPort} est utilisé par un autre programme : les imprimantes sont partagées sur le port {a}." : b != s.WebPort ? $"Le port {s.WebPort} est utilisé par un autre programme : la page web est sur le port {b}." : "";
             if (server.PortProblem.Length > 0) server.Log("attention", "réseau", server.PortProblem);
             server.IppPort = a; server.WebPort = b;
@@ -44,10 +46,15 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         return wanted;
     }
 
+    static bool IsFree(int p) { try { using var l = new System.Net.Sockets.TcpListener(IPAddress.IPv6Any, p) { ExclusiveAddressUse = true }; l.Server.DualMode = true; l.Start(); return true; } catch (System.Net.Sockets.SocketException) { return false; } }
+
     public async Task Stop() { if (_app is { } a) { _app = null; await a.StopAsync(new CancellationTokenSource(3000).Token); await a.DisposeAsync(); } }
 
     WebApplication Build(int ippPort, int webPort)
     {
+        HttpsPort = 0; HttpsProblem = ""; System.Security.Cryptography.X509Certificates.X509Certificate2? cert = null; var want = server.Settings.HttpsPort;
+        if (server.Settings.RemoteManagement && server.Settings.WebEnabled) try { if (want == ippPort || want == webPort || !IsFree(want)) HttpsProblem = $"Le port {want} est utilisé par un autre programme."; else { cert = Certificate.Get(server); Fingerprint = Certificate.Print(cert); HttpsPort = want; } } catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException) { HttpsProblem = "Le chiffrement n'a pas pu être préparé : " + e.Message; }
+        if (HttpsProblem.Length > 0) server.Log("attention", "réseau", "Gestion à distance indisponible. " + HttpsProblem);
         var b = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory }); b.Logging.ClearProviders();
         b.WebHost.ConfigureKestrel(k =>
         {
@@ -55,6 +62,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
             // Un telephone en Wi-Fi faible peut envoyer lentement : on tolere, mais pas une connexion morte.
             k.Limits.MinRequestBodyDataRate = new MinDataRate(100, TimeSpan.FromSeconds(60)); k.Limits.Http2.MaxStreamsPerConnection = 20;
             k.ListenAnyIP(ippPort, o => o.Protocols = HttpProtocols.Http1); k.ListenAnyIP(webPort, o => o.Protocols = HttpProtocols.Http1);
+            if (cert is not null) k.ListenAnyIP(HttpsPort, o => { o.Protocols = HttpProtocols.Http1; o.UseHttps(cert); });
         });
         var app = b.Build();
         app.Use(async (c, next) =>
@@ -84,15 +92,18 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         if (path.StartsWith("/api/")) { await Api(c, path[5..].Trim('/')); return; }
         if (!HttpMethods.IsGet(c.Request.Method)) { c.Response.StatusCode = 405; return; }
         if (path == "/" || path.StartsWith("/ipp")) { await Asset(c, "index.html"); return; }
-        await Asset(c, path is "/app.js" or "/app.css" or "/icone.svg" ? path[1..] : "?");
+        await Asset(c, path is "/app.js" or "/app.css" or "/gestion.js" or "/icone.svg" ? path[1..] : "?");
     }
 
     static string Ip(HttpContext c) => (c.Connection.RemoteIpAddress is { } a ? a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a : IPAddress.None).ToString();
     static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-    static void Cookie(HttpContext c, string n, string v, TimeSpan life) => c.Response.Cookies.Append(n, v, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, Path = "/", MaxAge = life });
+    static void Cookie(HttpContext c, string n, string v, TimeSpan life) => c.Response.Cookies.Append(n, v, new CookieOptions { HttpOnly = true, Secure = c.Request.IsHttps && n == "impses", SameSite = SameSiteMode.Strict, Path = "/", MaxAge = life });
 
     /// <summary>Le nom demande doit etre celui du serveur : empeche une page Internet de se faire passer pour nous.</summary>
     bool KnownHost(string h) => IPAddress.TryParse(h.Trim('[', ']'), out _) || h.Equals("localhost", StringComparison.OrdinalIgnoreCase) || h.Equals(server.Mdns.Host, StringComparison.OrdinalIgnoreCase) || h.Split('.')[0].Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Un compte connecte sans chiffrement ne peut pas gerer : son passage aurait pu etre intercepte.</summary>
+    bool CanManage(HttpContext c, Person? p) => p is { Role: not Role.User } && server.Settings.RemoteManagement && (server.Settings.AllowPlainManagement || c.Request.IsHttps && c.Request.Cookies["impses"] is { } t && _sessions.TryGetValue(t, out var s) && s.Encrypted);
 
     Person? Who(HttpContext c)
     {
@@ -124,21 +135,21 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 Throttle(ip); var l = await Body<Login>(c); var u = server.Store.FindPerson((l.Name ?? "").Trim());
                 if (u is null || u.PasswordHash.Length == 0 || !Secrets.Verify(l.Password ?? "", u.PasswordHash)) { Failed(ip); throw new RefusedException("Nom ou mot de passe incorrect.", "acces"); } if (u.Blocked) throw new RefusedException("Ce compte est bloqué.", "acces");
                 foreach (var old in _sessions.Where(x => x.Value.Until < DateTime.UtcNow)) _sessions.TryRemove(old.Key, out _);
-                var t = NewToken(); _sessions[t] = new Session(u.Name, DateTime.UtcNow.AddHours(12)); Cookie(c, "impses", t, TimeSpan.FromHours(12)); await Reply(new ApiResult(true)); return;
+                var t = NewToken(); _sessions[t] = new Session(u.Name, DateTime.UtcNow.AddHours(12), c.Request.IsHttps); Cookie(c, "impses", t, TimeSpan.FromHours(12)); await Reply(new ApiResult(true)); return;
             }
             if (p == "logout") { if (c.Request.Cookies["impses"] is { } t) _sessions.TryRemove(t, out _); c.Response.Cookies.Delete("impses"); await Reply(new ApiResult(true)); return; }
 
             bool Own(Job j) => j.OwnerToken.Length > 0 && j.OwnerToken == owner || who is not null && j.User.Equals(who.Name, StringComparison.CurrentCultureIgnoreCase) && j.Source == "web"; bool Mine(Job j) => Own(j) || j.Source == "reseau" && j.SourceAddress == ip;
-            object View(Job j) => new { j.Id, j.Name, j.User, j.State, j.StateText, j.Pages, copies = j.Options.Copies, j.PrinterName, j.ChoiceText, j.PagesPrinted, j.Created, j.Finished, needsPin = j.HasPin, canRelease = j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release, canCancel = !j.Finalized, preview = j.HasPreview && Own(j) && !j.HasPin, impressions = j.Impressions };
+            object View(Job j) => new { j.Id, j.Name, j.User, j.State, j.StateText, j.Pages, copies = j.Options.Copies, j.PrinterName, j.ChoiceText, j.PagesPrinted, j.Created, j.Finished, needsPin = j.HasPin, scheduled = j.State == JobState.Queued && j.NotBefore > DateTime.UtcNow, canRelease = j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release, canCancel = !j.Finalized, preview = j.HasPreview && Own(j) && !j.HasPin, impressions = j.Impressions };
             var parts = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
             if (p == "state")
             {
-                if (needCode) { await Reply(new { server = s.ServerName, needCode = true }); return; }
+                if (needCode) { await Reply(new { server = s.ServerName, needCode = true, secure = c.Request.IsHttps, httpsPort = HttpsPort }); return; }
                 var act = server.Active(); var queues = ipp.Queues();
                 await Reply(new
                 {
-                    server = s.ServerName, needCode = false, me = who?.Name, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
+                    server = s.ServerName, needCode = false, me = who?.Name, role = CanManage(c, who) ? who!.Role : (Role?)null, hasRole = who is { Role: not Role.User }, secure = c.Request.IsHttps, httpsPort = HttpsPort, smart = s.SmartPrinterName, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
                     color = queues[0].Color, duplex = queues[0].Duplex, media = queues[0].Media.Select(m => new { id = m, label = Media.Label(m) }), defaultMedia = queues[0].DefaultMedia,
                     groups = s.Groups.Select(g => new { id = PrinterGroup.Prefix + g.Id, name = g.Name, release = g.Release }),
                     printers = server.Printers.All.Where(x => x.Enabled && x.Shared).Select(x => new { x.Id, x.Name, color = x.CanColor, duplex = x.CanDuplex, server.Printers.Live(x.Id).Status, server.Printers.Live(x.Id).Message }),
@@ -149,12 +160,17 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
             }
             if (needCode) throw new RefusedException("Entrez d'abord le code d'accès.", "acces");
 
+            if (parts is ["admin", .. var rest])
+            {
+                if (!CanManage(c, who)) throw new RefusedException(who is { Role: not Role.User } ? "Ouvrez la page chiffrée pour gérer le serveur." : "Réservé aux responsables.", "acces"); await Manage!(c, rest.Select(Uri.UnescapeDataString).ToArray(), who!); return;
+            }
+
             if (p == "print" && !get)
             {
                 var o = Json.Read<JobOptions>(q["options"].ToString() is { Length: > 0 } oj ? oj : "{}"); var pin = q["pin"].ToString(); if (pin.Length is > 0 and < 4) throw new RefusedException("Le code doit avoir au moins 4 caractères.");
                 var user = who?.Name ?? (q["user"].ToString().Trim() is { Length: > 0 } n && server.Store.FindPerson(n) is null ? n : q["user"].ToString().Trim().Length > 0 ? throw new RefusedException("Ce nom est protégé. Connectez-vous pour l'utiliser.") : $"Appareil {ip}");
                 var target = q["target"].ToString(); if (target.Length > 0 && server.Printers.Get(target) is not { Shared: true, Enabled: true } && s.Groups.All(g => PrinterGroup.Prefix + g.Id != target)) throw new RefusedException("Cette imprimante n'est pas partagée.");
-                var j = server.Create(q["name"].ToString(), user, "web", ip, target, o, pin, owner); await server.Receive(j.Id, c.Request.Body, c.RequestAborted); await Reply(new ApiResult(true, "", j.Id)); return;
+                var j = server.Create(q["name"].ToString(), user, "web", ip, target, o, pin, owner, notBefore: DateTime.TryParse(q["at"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null, express: who?.Express == true); await server.Receive(j.Id, c.Request.Body, c.RequestAborted); await Reply(new ApiResult(true, "", j.Id)); return;
             }
             if (parts is ["jobs", var ids, var act2] && long.TryParse(ids, out var id))
             {
@@ -162,6 +178,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 switch (act2)
                 {
                     case "preview" when get: if (!Own(j) || j.HasPin || server.Preview(id) is not { } png) { c.Response.StatusCode = 404; return; } c.Response.ContentType = "image/png"; await c.Response.Body.WriteAsync(png); return;
+                    case "now" when !get: server.Act(id, new JobAction { Action = "now" }); await Reply(new ApiResult(true)); return;
                     case "cancel" when !get: server.Act(id, new JobAction { Action = "cancel" }); await Reply(new ApiResult(true)); return;
                     case "release" when !get: server.ReleaseWithPin(id, (await Body<Login>(c)).Password); await Reply(new ApiResult(true)); return;
                 }

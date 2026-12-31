@@ -12,7 +12,7 @@ public sealed class EngineHost : IAsyncDisposable
 
     public EngineHost(string data, bool service, bool admin = true)
     {
-        Server = new PrintServer(data) { AsService = service }; Ipp = new IppServer(Server); Site = new PublicSite(Server, Ipp); _admin = new AdminApi(Server, Site); _adminOn = admin;
+        Server = new PrintServer(data) { AsService = service }; Ipp = new IppServer(Server); Site = new PublicSite(Server, Ipp); _admin = new AdminApi(Server, Site); _adminOn = admin; Site.Manage = (c, p, w) => _admin.Route(c, p, w); Server.HttpsInfo = () => (Site.HttpsPort, Site.Fingerprint, Site.HttpsProblem);
         Server.SettingsChanged += Publish;
     }
 

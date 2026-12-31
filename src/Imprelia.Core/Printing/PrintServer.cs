@@ -26,6 +26,7 @@ public sealed class PrintServer : IAsyncDisposable
     public int IppPort { get; set; } public int WebPort { get; set; }
     public bool AsService { get; init; }
     public event Action? SettingsChanged;
+    public Func<(int Port, string Print, string Problem)>? HttpsInfo;
     public void RaiseSettingsChanged() => SettingsChanged?.Invoke();
 
     readonly Dictionary<long, Job> _jobs = [];                 // travaux non termines, proteges par _gate
@@ -114,6 +115,8 @@ public sealed class PrintServer : IAsyncDisposable
 
     public LogEntry Log(string level, string cat, string msg, long? job = null, string printer = "")
     {
+        // Le titre d'un document protege par un code n'est ecrit nulle part dans le journal.
+        if (job is { } n) { Job? secret; lock (_gate) secret = _jobs.GetValueOrDefault(n) ?? _recent.FirstOrDefault(x => x.Id == n); if (secret is { HasPin: true, Name.Length: > 0 }) msg = msg.Replace($"« {secret.Name} »", "Un document confidentiel"); }
         var e = Store.Log(level, cat, msg, job, printer);
         lock (_log) { _log.Add(e); if (_log.Count > 80) _log.RemoveRange(0, _log.Count - 60); }
         Touch(); return e;
@@ -142,11 +145,11 @@ public sealed class PrintServer : IAsyncDisposable
     {
         var used = Interfaces.Used(Settings).Select(i => i.Address.ToString()).ToHashSet(); var ip = PreferredAddress();
         double free = 0; try { free = Math.Round(new DriveInfo(Path.GetPathRoot(Path.GetFullPath(Store.Folder))!).AvailableFreeSpace / 1e9, 1); } catch { }
-        Me.Refresh();
+        Me.Refresh(); var h = HttpsInfo?.Invoke() ?? (0, "", "");
         return new ServerInfo
         {
             Version = typeof(PrintServer).Assembly.GetName().Version?.ToString(3) ?? "", Machine = Environment.MachineName, HostName = Mdns.Host, Started = Started, AsService = AsService, DataFolder = Store.Folder, IppPort = IppPort, WebPort = WebPort,
-            WebUrl = $"http://{ip}:{WebPort}", WebUrlFriendly = $"http://{Mdns.Host}:{WebPort}", Announcing = Mdns.Running && Settings.AnnounceOnNetwork, MemoryMb = Me.WorkingSet64 / 1048576, FreeDiskGb = free, PortProblem = PortProblem,
+            WebUrl = $"http://{ip}:{WebPort}", WebUrlFriendly = $"http://{Mdns.Host}:{WebPort}", Announcing = Mdns.Running && Settings.AnnounceOnNetwork, MemoryMb = Me.WorkingSet64 / 1048576, FreeDiskGb = free, PortProblem = PortProblem, ManageUrl = h.Item1 > 0 ? $"https://{ip}:{h.Item1}" : "", Fingerprint = h.Item2,
             Addresses = Interfaces.All().Select(i => new NetworkAddress(i.Name, i.Description, i.Address.ToString(), i.Mask.ToString(), used.Contains(i.Address.ToString()), i.Virtual)).ToList()
         };
     }
@@ -199,7 +202,7 @@ public sealed class PrintServer : IAsyncDisposable
         lock (_gate) if (_jobs.Count >= 1000) throw new RefusedException("La file d'attente est pleine.", "plein");
     }
 
-    public Job Create(string name, string user, string source, string address, string target, JobOptions options, string? pin, string ownerToken = "", HoldReason hold = HoldReason.None)
+    public Job Create(string name, string user, string source, string address, string target, JobOptions options, string? pin, string ownerToken = "", HoldReason hold = HoldReason.None, DateTime? notBefore = null, bool express = false)
     {
         EnsureAccepting();
         var group = target.StartsWith(PrinterGroup.Prefix) ? Settings.Groups.FirstOrDefault(g => PrinterGroup.Prefix + g.Id == target) : null;
@@ -214,7 +217,8 @@ public sealed class PrintServer : IAsyncDisposable
         var j = new Job
         {
             Uuid = Guid.NewGuid().ToString("N"), Name = Clean(name, 120, "Document"), User = Clean(user, 60, "Invité"), Source = source, SourceAddress = address, Target = target, Options = options, State = JobState.Receiving, StateText = "Réception",
-            OwnerToken = ownerToken, PinHash = string.IsNullOrEmpty(pin) ? "" : Secrets.Hash(pin), Hold = !string.IsNullOrEmpty(pin) ? HoldReason.Pin : hold
+            OwnerToken = ownerToken, PinHash = string.IsNullOrEmpty(pin) ? "" : Secrets.Hash(pin), Hold = !string.IsNullOrEmpty(pin) ? HoldReason.Pin : hold,
+            NotBefore = notBefore > DateTime.UtcNow ? notBefore > DateTime.UtcNow.AddDays(30) ? throw new RefusedException("Choisissez une heure dans les 30 jours.") : notBefore : null, Priority = express ? 80 : 50
         };
         lock (_gate) { Store.InsertJob(j); _jobs[j.Id] = j; }
         Directory.CreateDirectory(FolderOf(j.Id)); Touch();
@@ -329,7 +333,7 @@ public sealed class PrintServer : IAsyncDisposable
                 if (used + j.Impressions > quota) { hold = HoldReason.Quota; text = $"Quota du mois dépassé ({used} sur {quota})"; }
             }
         }
-        Change(j, x => { x.Hold = hold; x.State = hold == HoldReason.None ? JobState.Queued : JobState.Held; x.StateText = hold == HoldReason.None ? "En file" : text; });
+        Change(j, x => { x.Hold = hold; x.State = hold == HoldReason.None ? JobState.Queued : JobState.Held; x.StateText = hold == HoldReason.None ? Waiting(x) : text; });
         if (hold == HoldReason.Quota) Log("attention", "file", $"« {j.Name} » de {j.User} est retenu : {text.ToLowerInvariant()}.", j.Id);
     }
 
@@ -374,7 +378,7 @@ public sealed class PrintServer : IAsyncDisposable
     /// </summary>
     public static List<Job> Order(IEnumerable<Job> jobs, DateTime now, bool fair)
     {
-        var all = jobs.ToList(); var ready = all.Where(j => j.State == JobState.Queued && !(j.RetryAt > now)).OrderByDescending(j => j.Priority).ThenBy(j => j.Id).ToList(); if (!fair) return ready;
+        var all = jobs.ToList(); var ready = all.Where(j => j.State == JobState.Queued && !(j.RetryAt > now) && !(j.NotBefore > now)).OrderByDescending(j => j.Priority).ThenBy(j => j.Id).ToList(); if (!fair) return ready;
         static string Who(Job j) => (j.User + "|" + j.SourceAddress).ToLowerInvariant();
         var turn = all.Where(j => j.State is JobState.Processing or JobState.Printing).GroupBy(Who).ToDictionary(g => g.Key, g => g.Count());
         return ready.Select(j => { var w = Who(j); var n = turn.GetValueOrDefault(w); turn[w] = n + 1; return (j, n); }).OrderByDescending(x => x.j.Priority).ThenBy(x => x.n).ThenBy(x => x.j.Id).Select(x => x.j).ToList();
@@ -581,6 +585,8 @@ public sealed class PrintServer : IAsyncDisposable
     void DeleteFolder(long id) { try { if (Directory.Exists(FolderOf(id))) Directory.Delete(FolderOf(id), true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
 
     // ================================================================= actions
+    static string Waiting(Job j) => j.NotBefore is { } t && t > DateTime.UtcNow ? $"Prévu le {t.ToLocalTime():dd/MM} à {t.ToLocalTime():HH:mm}" : "En file";
+
     public void Act(long id, JobAction a)
     {
         Job? j; Running? r; lock (_gate) { j = _jobs.GetValueOrDefault(id); r = _running.GetValueOrDefault(id); }
@@ -593,7 +599,8 @@ public sealed class PrintServer : IAsyncDisposable
         {
             case "cancel": if (r is not null) { r.Why = "annule"; r.Cts.Cancel(); Text(j, "Annulation"); } else { Finish(j, JobState.Canceled, "Annulé"); } break;
             case "hold": if (j.State is not JobState.Queued) throw new RefusedException("Ce document est déjà en cours."); Change(j, x => { x.State = JobState.Held; x.Hold = HoldReason.Manual; x.StateText = "En attente"; }); break;
-            case "release": if (j.State != JobState.Held) return; Change(j, x => { x.State = JobState.Queued; x.Hold = HoldReason.None; x.StateText = "En file"; x.RetryAt = null; }); Wake(); break;
+            case "release": if (j.State != JobState.Held) return; Change(j, x => { x.State = JobState.Queued; x.Hold = HoldReason.None; x.StateText = Waiting(x); x.RetryAt = null; }); Wake(); break;
+            case "now": Change(j, x => { x.NotBefore = null; if (x.State == JobState.Queued) x.StateText = "En file"; }); Wake(); break;
             case "priority": Change(j, x => x.Priority = Math.Clamp(a.Value ?? 50, 1, 100)); Wake(); break;
             case "options" when a.Options is { } o:
                 if (j.State is not (JobState.Queued or JobState.Held)) throw new RefusedException("Ce document est déjà en cours."); if (!PageRanges.IsValid(o.PageRanges)) throw new RefusedException("Les pages demandées sont mal écrites.");

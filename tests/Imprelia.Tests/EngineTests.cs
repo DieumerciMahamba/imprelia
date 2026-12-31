@@ -18,7 +18,7 @@ sealed class Lab : IAsyncDisposable
     public static async Task<Lab> Start(Action<Settings>? set = null, params SimPrinter[] sims)
     {
         var l = new Lab(Runner.Temp("moteur")); var p = Interlocked.Add(ref _port, 2);
-        using (var st = new Storage.Store(l.Folder)) { var s = new Settings { ServerName = "Essai", IppPort = p, WebPort = p + 1, AnnounceOnNetwork = false, DiscoverNetwork = false, ScanSubnet = false, FailoverDelaySeconds = 5 }; set?.Invoke(s); st.SaveSettings(s); }
+        using (var st = new Storage.Store(l.Folder)) { var s = new Settings { ServerName = "Essai", IppPort = p, WebPort = p + 1, AnnounceOnNetwork = false, DiscoverNetwork = false, ScanSubnet = false, FailoverDelaySeconds = 5, RemoteManagement = false }; set?.Invoke(s); st.SaveSettings(s); }
         l.Boot(); await l.Host.Start(); foreach (var x in sims) await l.Add(x); return l;
     }
     void Boot() { Host = new EngineHost(Folder, false, false); Host.Server.FollowEvery = TimeSpan.FromMilliseconds(150); Host.Server.PollEvery = TimeSpan.FromMilliseconds(300); }

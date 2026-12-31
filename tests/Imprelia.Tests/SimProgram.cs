@@ -5,6 +5,7 @@ public static class SimProgram
 {
     public static async Task<int> Run(string[] a)
     {
+        if (a is ["demo", ..]) return await Demo(a.Length > 1 ? int.Parse(a[1]) : 600);
         if (a is ["bench"])
         {
             Console.WriteLine($"processeurs {Environment.ProcessorCount}");
@@ -27,5 +28,23 @@ public static class SimProgram
             foreach (var k in new[] { "un", "deux", "trois", "quatre" }) { w.Restart(); await Printing.WorkerHost.Run(new Worker.WorkerTask { Kind = "analyze", Document = f, Format = "application/pdf", Folder = Path.Combine(d, k) }, _ => { }, default); Console.WriteLine($"analyse {k} : {w.ElapsedMilliseconds} ms"); }
         }
         return 0;
+    }
+
+    /// <summary>Un serveur complet avec cinq imprimantes simulees et une circulation continue : pour regarder l'interface vivre.</summary>
+    static async Task<int> Demo(int seconds)
+    {
+        var data = AppPaths.Data; Directory.CreateDirectory(data); SimPrinter[] sims = [new("Laser accueil", false, true) { PageMs = 1500 }, new("Couleur direction", true, true) { PageMs = 2500, Media = ["iso_a4_210x297mm", "iso_a3_297x420mm"] }, new("Laser secrétariat", false, true) { PageMs = 1300 }, new("Jet salle des profs", true) { PageMs = 3000 }, new("Photo atelier", true) { PageMs = 4000 }];
+        using (var st = new Store(data)) st.SaveSettings(new Settings { ServerName = "Institut Lumière", IppPort = 18631, WebPort = 18080, HttpsPort = 18443, AnnounceOnNetwork = false, DiscoverNetwork = false, ScanSubnet = false, Currency = "F", CostMono = 15, CostColor = 60, SetupDone = true, FailoverDelaySeconds = 40 });
+        await using var h = new Host.EngineHost(data, false); await h.Start(); var sv = h.Server; var ids = new List<string>();
+        for (var i = 0; i < sims.Length; i++) { await sims[i].Start(); await sv.Discovery.TryIpp(sims[i].Uri, sims[i].Name, "", default, true); var d = sv.Discovery.Get("uuid:" + sims[i].Uuid)!; if (i < 4) { var c = await sv.Printers.Add(d, default); ids.Add(c.Id); sv.Printers.Save(sv.Printers.Get(c.Id)! with { Location = new[] { "Rez-de-chaussée", "Bureau du proviseur", "Secrétariat", "Premier étage" }[i] }); } }
+        sv.UpdateSettings(sv.Settings with { Groups = [new PrinterGroup { Name = "Brouillons", ForceMono = true, ForceDuplex = true, Printers = [ids[0], ids[2]] }] });
+        foreach (var (n, r, s) in new[] { ("Awa Diop", Role.User, "Mathématiques"), ("Paul Mbeki", Role.User, "Secrétariat"), ("Lia Kanza", Role.User, "Histoire"), ("Proviseur", Role.Manager, "Direction") }) if (sv.Store.FindPerson(n) is null) sv.Store.SavePerson(new Person { Name = n, Role = r, Service = s, PasswordHash = Printing.Secrets.Hash("demonstration") });
+        var tmp = Runner.Temp("demo"); string[] who = ["Awa Diop", "Paul Mbeki", "Lia Kanza", "Proviseur"], what = ["Interrogation de géométrie", "Convocation parents", "Carte de l'Afrique", "Relevé de notes 4e B", "Emploi du temps", "Facture papeterie", "Affiche journée portes ouvertes", "Procès-verbal conseil"]; var r2 = new Random(5); Console.WriteLine($"démo prête : http://localhost:{sv.WebPort}  https {h.Site.HttpsPort}"); var w = Stopwatch.StartNew(); var k = 0;
+        while (w.Elapsed.TotalSeconds < seconds)
+        {
+            if (sv.Active().Count < 7) { var pages = r2.Next(1, 9); var f = Samples.Pdf(tmp, pages, r2.Next(3) == 0 ? pages : 0, name: $"d{k % 4}.pdf"); var j = sv.Create(what[k % what.Length], who[r2.Next(4)], k % 3 == 0 ? "telephone" : "web", $"192.168.1.{20 + k % 30}", k % 9 == 8 ? "groupe:" + sv.Settings.Groups[0].Id : "", new JobOptions { Copies = r2.Next(1, 3), Sides = r2.Next(2) == 0 ? Sides.LongEdge : Sides.OneSided }, k == 5 ? "1234" : null, notBefore: k == 6 ? DateTime.UtcNow.AddHours(5) : null); await using var fs = File.OpenRead(f); await sv.Receive(j.Id, fs, default); k++; }
+            if (k == 14) sims[2].Problem = "media-empty-error"; if (k == 30) sims[2].Problem = ""; await Task.Delay(1500);
+        }
+        foreach (var x in sims) await x.DisposeAsync(); return 0;
     }
 }

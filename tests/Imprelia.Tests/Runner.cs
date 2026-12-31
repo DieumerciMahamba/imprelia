@@ -27,7 +27,7 @@ public static class Runner
         var filter = args.Length > 0 ? args[0] : "";
         var tests = Assembly.GetExecutingAssembly().GetTypes().OrderBy(x => x.Name).SelectMany(x => x.GetMethods(BindingFlags.Static | BindingFlags.Public))
             .Select(m => (m, a: m.GetCustomAttribute<TestAttribute>())).Where(x => x.a is not null)
-            .Where(x => filter.Length == 0 || filter.Split(',').Any(f => x.m.DeclaringType!.Name.Contains(f, StringComparison.OrdinalIgnoreCase))).ToList();
+            .Where(x => filter.Length == 0 || filter.Split(',').Any(f => (x.m.DeclaringType!.Name + "." + x.m.Name).Contains(f, StringComparison.OrdinalIgnoreCase))).ToList();
         int ok = 0; var bad = new List<string>(); var total = Stopwatch.StartNew();
         var gate = new SemaphoreSlim(4);
         await Task.WhenAll(tests.Select(async x =>

@@ -7,8 +7,8 @@ let st = null, tab = 'print', files = [], opt = load(), path = '', folder = null
 function load() { try { return JSON.parse(localStorage.imp || '{}'); } catch { return {}; } }
 const save = () => { try { localStorage.imp = JSON.stringify(opt); } catch { } };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 4200); };
-async function api(p, body, raw) {
-  const r = await fetch('/api/' + p, body === undefined ? {} : { method: 'POST', headers: { 'X-Imprelia': '1' }, body: raw ? body : JSON.stringify(body) });
+async function api(p, body, raw, method) {
+  const r = await fetch('/api/' + p, body === undefined && !method ? {} : { method: method || 'POST', headers: { 'X-Imprelia': '1' }, body: raw ? body : JSON.stringify(body ?? {}) });
   const j = await r.json().catch(() => ({ ok: false, message: 'Réponse illisible du serveur.' }));
   if (!r.ok) throw new Error(j.message || 'Demande refusée.'); return j;
 }
@@ -19,17 +19,17 @@ async function refresh(force) {
     const s = await api('state'); st = s; document.title = $('#srv').textContent = s.server || 'Imprelia';
     $('#sub').textContent = s.needCode ? 'Accès protégé' : s.paused ? 'En pause : les documents attendront' : s.waiting ? `${s.waiting} document${s.waiting > 1 ? 's' : ''} en cours` : 'Prêt à imprimer';
     $('#nav').hidden = !!s.needCode; if (!s.needCode) {
-      const n = s.mine.filter(j => j.canCancel).length; $('#n').hidden = !n; $('#n').textContent = n; $('#tf').hidden = !(s.folders.length || s.people);
+      const n = s.mine.filter(j => j.canCancel).length; $('#n').hidden = !n; $('#n').textContent = n; $('#tf').hidden = !(s.folders.length || s.people); $('#tg').hidden = !(s.role || s.httpsPort && !s.secure || s.secure && s.people);
       const w = $('#who'); w.hidden = !s.people; w.textContent = s.me ? 'Quitter ' + s.me : 'Se connecter'; w.onclick = () => s.me ? act(() => api('logout', {})) : (tab = 'login', draw());
     }
-    const x = JSON.stringify([s.needCode, tab === 'mine' ? s.mine : 0, s.me, s.folders, s.printers?.length, s.groups?.length]); if (force || x !== sig) { sig = x; if (force || !main.contains(document.activeElement) || tab === 'mine') draw(); }
+    const x = JSON.stringify([s.needCode, tab === 'mine' ? s.mine : 0, s.me, s.folders, s.printers?.length, s.groups?.length]); if (force || x !== sig) { sig = x; if (force || !main.contains(document.activeElement) || tab === 'mine') { if (tab !== 'manage' || force) draw(); } }
   } catch { $('#sub').textContent = 'Le serveur ne répond pas'; }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); refresh(); });
-function draw() { if (!st) return; document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === tab)); main.replaceChildren(...(st.needCode ? code() : { print, mine, files: browse, help, login }[tab]())); }
+function draw() { if (!st) return; document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === tab)); main.replaceChildren(...(st.needCode ? code() : { print, mine, files: browse, help, login, manage: () => window.manage() }[tab]())); }
 
 function code() { const i = el('input', { type: 'password', autocomplete: 'current-password', required: true }); return [el('form', { class: 'card', onsubmit: e => { e.preventDefault(); act(() => api('code', { password: i.value })); } }, el('h2', {}, 'Code d’accès'), el('p', { class: 'mut' }, 'Demandez-le à la personne qui gère les imprimantes.'), el('label', {}, 'Code', i), el('p'), el('button', { class: 'btn big' }, 'Entrer'))]; }
-function login() { const n = el('input', { autocomplete: 'username', required: true }), p = el('input', { type: 'password', autocomplete: 'current-password', required: true }); return [el('form', { class: 'card', onsubmit: e => { e.preventDefault(); act(async () => { await api('login', { name: n.value, password: p.value }); tab = 'print'; }); } }, el('h2', {}, 'Se connecter'), el('div', { class: 'grid' }, el('label', {}, 'Nom', n), el('label', {}, 'Mot de passe', p)), el('p'), el('button', { class: 'btn big' }, 'Se connecter'))]; }
+function login() { const n = el('input', { autocomplete: 'username', required: true }), p = el('input', { type: 'password', autocomplete: 'current-password', required: true }); return [el('form', { class: 'card', onsubmit: e => { e.preventDefault(); act(async () => { await api('login', { name: n.value, password: p.value }); tab = st.secure ? 'manage' : 'print'; }); } }, el('h2', {}, 'Se connecter'), el('div', { class: 'grid' }, el('label', {}, 'Nom', n), el('label', {}, 'Mot de passe', p)), el('p'), el('button', { class: 'btn big' }, 'Se connecter'))]; }
 
 function add(l) { for (const f of l) { if (f.size > st.maxMb * 1048576) toast(`${f.name} dépasse ${st.maxMb} Mo.`); else files.push(f); } draw(); }
 function print() {
@@ -44,7 +44,7 @@ function print() {
     el('div', { class: 'card' }, el('div', { class: 'grid' },
       el('label', {}, 'Imprimante', sel('target', [['', 'Choix automatique'], ...st.groups.map(x => [x.id, x.name]), ...st.printers.map(x => [x.id, x.name + (['ready', 'printing', 'warning', 'unknown'].includes(x.status) ? '' : ` (${x.message.toLowerCase()})`)])], '')), el('label', {}, 'Copies', cop),
       color && el('label', {}, 'Couleur', sel('color', [['auto', 'Comme le document'], ['mono', 'Noir et blanc']], 'auto')), duplex && el('label', {}, 'Recto verso', sel('sides', [['oneSided', 'Recto seul'], ['longEdge', 'Recto verso'], ['shortEdge', 'Recto verso, bord court']], 'oneSided')),
-      el('label', {}, 'Papier', sel('media', [['', 'Comme le document'], ...st.media.map(m => [m.id, m.label])], '')), el('label', {}, 'Qualité', sel('quality', [['draft', 'Brouillon'], ['normal', 'Normale'], ['high', 'Haute']], 'normal')), el('label', {}, 'Pages', pages), user && el('label', {}, 'Votre nom', user), el('label', {}, 'Code de retrait', pin))),
+      el('label', {}, 'Papier', sel('media', [['', 'Comme le document'], ...st.media.map(m => [m.id, m.label])], '')), el('label', {}, 'Qualité', sel('quality', [['draft', 'Brouillon'], ['normal', 'Normale'], ['high', 'Haute']], 'normal')), el('label', {}, 'Pages', pages), user && el('label', {}, 'Votre nom', user), el('label', {}, 'Code de retrait', pin), el('label', {}, 'Imprimer plus tard', el('input', { type: 'datetime-local', value: opt.at || '', onchange: e => opt.at = e.target.value })))),
     sending ? el('div', { class: 'card' }, el('p', {}, sending.text), el('div', { class: 'bar' }, el('i', { style: `transform:scaleX(${sending.p})` }))) : el('button', { class: 'btn big', onclick: send }, files.length > 1 ? `Imprimer ${files.length} documents` : 'Imprimer')];
 }
 const size = n => n > 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' Mo' : Math.max(1, Math.round(n / 1024)) + ' Ko';
@@ -52,7 +52,7 @@ function upload(url, f, on) { return new Promise((ok, no) => { const x = new XML
 async function send() {
   const pin = opt.pin || ''; if (pin && pin.length < 4) return toast('Le code de retrait doit avoir au moins 4 chiffres.');
   const o = JSON.stringify({ copies: opt.copies || 1, color: opt.color || 'auto', sides: opt.sides || 'oneSided', quality: opt.quality || 'normal', media: opt.media || '', pageRanges: opt.pages || '' }); let done = 0; const total = files.length;
-  try { while (files.length) { const f = files[0]; const u = new URLSearchParams({ name: f.name.replace(/\.[^.]+$/, ''), target: opt.target || '', options: o, user: opt.user || '' }); if (pin) u.set('pin', pin); await upload('/api/print?' + u, f, p => { sending = { p, text: `Envoi de ${f.name}` }; const b = main.querySelector('.bar i'); if (b) b.style.transform = `scaleX(${p})`; else draw(); }); files.shift(); done++; } sending = null; opt.pages = opt.pin = ''; opt.copies = 1; tab = 'mine'; toast(pin ? 'Reçu. Entrez votre code devant l’imprimante.' : done > 1 ? `${done} documents reçus.` : 'Document reçu.'); }
+  try { while (files.length) { const f = files[0]; const u = new URLSearchParams({ name: f.name.replace(/\.[^.]+$/, ''), target: opt.target || '', options: o, user: opt.user || '' }); if (pin) u.set('pin', pin); if (opt.at) u.set('at', new Date(opt.at).toISOString()); await upload('/api/print?' + u, f, p => { sending = { p, text: `Envoi de ${f.name}` }; const b = main.querySelector('.bar i'); if (b) b.style.transform = `scaleX(${p})`; else draw(); }); files.shift(); done++; } sending = null; opt.pages = opt.pin = opt.at = ''; opt.copies = 1; tab = 'mine'; toast(pin ? 'Reçu. Entrez votre code devant l’imprimante.' : done > 1 ? `${done} documents reçus.` : 'Document reçu.'); }
   catch (e) { sending = null; toast(e.message); }
   refresh(true);
 }
@@ -61,7 +61,7 @@ function mine() {
   return st.mine.map(j => {
     const run = ['processing', 'printing', 'analyzing'].includes(j.state);
     return el('div', { class: 'card job ' + j.state }, j.preview ? el('img', { src: `/api/jobs/${j.id}/preview`, alt: '' }) : el('div', { class: 'ph' }), el('div', {}, el('strong', {}, j.name), el('div', { class: 'st' }, j.stateText + (j.state === 'completed' && j.printerName ? ` sur ${j.printerName}` : '')), el('div', { class: 'mut' }, j.pages ? `${j.impressions} face${j.impressions > 1 ? 's' : ''}` : ''), run && el('div', { class: 'bar' + (j.pagesPrinted ? '' : ' go') }, el('i', { style: j.pagesPrinted ? `transform:scaleX(${j.pagesPrinted / Math.max(1, j.impressions)})` : '' }))),
-      el('div', {}, j.canRelease && el('button', { class: 'btn', onclick: () => { const p = j.needsPin ? prompt('Code de retrait') : ''; if (p !== null) act(() => api(`jobs/${j.id}/release`, { password: p }), 'L’impression commence.'); } }, 'Retirer'), j.canCancel && el('button', { class: 'quiet', onclick: () => confirm(`Annuler « ${j.name} » ?`) && act(() => api(`jobs/${j.id}/cancel`, {})) }, 'Annuler')));
+      el('div', {}, j.canRelease && el('button', { class: 'btn', onclick: () => { const p = j.needsPin ? prompt('Code de retrait') : ''; if (p !== null) act(() => api(`jobs/${j.id}/release`, { password: p }), 'L’impression commence.'); } }, 'Retirer'), j.scheduled && el('button', { class: 'quiet', onclick: () => act(() => api(`jobs/${j.id}/now`, {})) }, 'Maintenant'), j.canCancel && el('button', { class: 'quiet', onclick: () => confirm(`Annuler « ${j.name} » ?`) && act(() => api(`jobs/${j.id}/cancel`, {})) }, 'Annuler')));
   });
 }
 function browse() {
@@ -74,6 +74,6 @@ function browse() {
 function help() {
   const d = (t, ...s) => el('details', {}, el('summary', {}, t), el('ol', {}, s.map(x => el('li', {}, x))));
   return [el('div', { class: 'card' }, el('h2', {}, 'Imprimer depuis vos applications'), el('p', { class: 'mut' }, 'Aucun pilote à installer. Restez sur le même réseau que le serveur.'),
-    d('iPhone et iPad', 'Dans l’application, touchez Partager, puis Imprimer.', `Choisissez l’imprimante « ${st.server} » ou « Imprelia » dans la liste.`), d('Android', 'Dans l’application, ouvrez le menu, puis Imprimer.', 'Touchez la liste des imprimantes et choisissez Imprelia. Si elle n’apparaît pas, activez le « Service d’impression par défaut » dans les paramètres d’Android.'), d('Windows 10 et 11', 'Ouvrez Paramètres, Bluetooth et appareils, Imprimantes et scanners.', 'Cliquez sur Ajouter un appareil et choisissez Imprelia.', el('span', {}, 'Si elle n’apparaît pas : Ajouter manuellement, par adresse, puis ', el('code', {}, st.ippUrl))), d('Mac', 'Réglages Système, Imprimantes et scanners, Ajouter une imprimante.', 'Choisissez Imprelia, avec « AirPrint » comme pilote.'))];
+    d('iPhone et iPad', 'Dans l’application, touchez Partager, puis Imprimer.', `Choisissez l’imprimante « ${st.smart} » dans la liste.`), d('Android', 'Dans l’application, ouvrez le menu, puis Imprimer.', 'Touchez la liste des imprimantes et choisissez l’imprimante du serveur. Si elle n’apparaît pas, activez le « Service d’impression par défaut » dans les paramètres d’Android.'), d('Windows 10 et 11', 'Ouvrez Paramètres, Bluetooth et appareils, Imprimantes et scanners.', 'Cliquez sur Ajouter un appareil et choisissez Imprelia.', el('span', {}, 'Si elle n’apparaît pas : Ajouter manuellement, par adresse, puis ', el('code', {}, st.ippUrl)), el('span', {}, 'Ou collez cette ligne dans PowerShell : ', el('code', {}, `Add-Printer -IppURL "${st.ippUrl}"`))), d('Mac', 'Réglages Système, Imprimantes et scanners, Ajouter une imprimante.', 'Choisissez Imprelia, avec « AirPrint » comme pilote.'))];
 }
 refresh(true); setInterval(() => document.hidden || refresh(), 2500); document.addEventListener('visibilitychange', () => document.hidden || refresh());
