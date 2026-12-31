@@ -140,7 +140,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 {
                     server = s.ServerName, needCode = false, me = who?.Name, people = server.Store.People().Count > 0, paused = s.ServerPaused, maxMb = s.MaxFileMb,
                     color = queues[0].Color, duplex = queues[0].Duplex, media = queues[0].Media.Select(m => new { id = m, label = Media.Label(m) }), defaultMedia = queues[0].DefaultMedia,
-                    groups = s.Groups.Select(g => new { id = PrinterGroup.Prefix + g.Id, g.Name, release = g.Release }),
+                    groups = s.Groups.Select(g => new { id = PrinterGroup.Prefix + g.Id, name = g.Name, release = g.Release }),
                     printers = server.Printers.All.Where(x => x.Enabled && x.Shared).Select(x => new { x.Id, x.Name, color = x.CanColor, duplex = x.CanDuplex, server.Printers.Live(x.Id).Status, server.Printers.Live(x.Id).Message }),
                     mine = act.Concat(server.RecentDone().TakeLast(30)).Where(Mine).OrderByDescending(j => j.Id).Take(20).Select(View), waiting = s.WebShowQueue ? act.Count(j => j.State is JobState.Queued or JobState.Processing or JobState.Printing) : (int?)null,
                     folders = server.Store.Folders().Select(f => (f, r: Files.RightOf(f, who))).Where(x => x.r != FolderRight.None).Select(x => new { x.f.Id, x.f.Name, right = x.r }), ippUrl = $"ipp://{c.Request.Host.Host}:{server.IppPort}/{IppServer.SmartPath}"
