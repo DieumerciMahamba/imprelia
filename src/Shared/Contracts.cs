@@ -298,6 +298,11 @@ public sealed record Settings
     public bool LocalNetworkOnly { get; set; } = true;
     public bool SharePhysicalPrinters { get; set; } = true;
     public bool EnableSecurePrinter { get; set; } = true;
+    /// <summary>Imprimante qui ouvre l'apercu et les reglages au lieu d'imprimer tout de suite.</summary>
+    public string PreviewPrinterName { get; set; } = "Imprelia Aperçu";
+    public bool EnablePreviewPrinter { get; set; } = true;
+    /// <summary>L'annoncer aussi aux autres appareils : la suite se fait alors sur la page web.</summary>
+    public bool SharePreviewPrinter { get; set; }
     /// <summary>Cartes reseau a ignorer (nom Windows).</summary>
     public List<string> IgnoredInterfaces { get; set; } = [];
     public bool UseVirtualInterfaces { get; set; }
@@ -346,6 +351,8 @@ public sealed record Settings
     // Page web
     public bool WebEnabled { get; set; } = true;
     public bool WebShowQueue { get; set; } = true;
+    /// <summary>Personne n'imprime par la page web sans compte.</summary>
+    public bool WebRequireLogin { get; set; }
     /// <summary>Gestion depuis un autre poste du reseau, par les personnes qui en ont le role.</summary>
     public bool RemoteManagement { get; set; } = true;
     public int HttpsPort { get; set; } = 8643;

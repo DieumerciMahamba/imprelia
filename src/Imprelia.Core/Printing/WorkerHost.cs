@@ -71,7 +71,7 @@ public static class WorkerHost
     static Child Launch()
     {
         var p = new Process { StartInfo = new ProcessStartInfo(Executable, ["worker", "-"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false), WorkingDirectory = AppContext.BaseDirectory } };
-        p.Start(); Interlocked.Increment(ref _alive); AssignProcessToJobObject(Fence, p.Handle); try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        p.Start(); Interlocked.Increment(ref _alive); AssignProcessToJobObject(Fence, p.Handle); // Priorite normale : en dessous, un PC charge laissait un document attendre plus de 30 secondes.
         // Windows lit ces canaux de facon bloquante : un fil dedie par processus, jamais ceux qui servent le reseau.
         var c = new Child(p, System.Threading.Channels.Channel.CreateUnbounded<string>());
         new Thread(() => { try { while (p.StandardOutput.ReadLine() is { } l) c.Lines.Writer.TryWrite(l); } catch (Exception e) when (e is IOException or ObjectDisposedException) { } c.Lines.Writer.TryComplete(); Interlocked.Decrement(ref _alive); try { p.WaitForExit(5000); } catch { } if (Trace is { } tr) try { tr($"{DateTime.Now:ss.fff} fin {p.Id} code {(p.HasExited ? p.ExitCode.ToString("X") : "?")}"); } catch { } }, 256 * 1024) { IsBackground = true, Name = "Impression" }.Start();

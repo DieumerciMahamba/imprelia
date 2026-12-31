@@ -16,6 +16,7 @@ namespace Imprelia.Web;
 /// <summary>Ce qui est visible du reseau : les imprimantes (IPP) et la page web d'envoi.</summary>
 public sealed class PublicSite(PrintServer server, IppServer ipp)
 {
+    int _loaded;
     /// <summary>Gestion a distance : (demande, chemin, personne).</summary>
     public Func<HttpContext, string[], Person, Task>? Manage; public int HttpsPort { get; private set; } public string Fingerprint { get; private set; } = ""; public string HttpsProblem { get; private set; } = "";
     WebApplication? _app; readonly SemaphoreSlim _gate = new(1); (int, int, int) _ports; readonly Files _files = new(server.Store);
@@ -28,7 +29,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         await _gate.WaitAsync();
         try
         {
-            var s = server.Settings; if (_app is not null && _ports == (s.IppPort, s.WebPort, s.RemoteManagement ? s.HttpsPort : 0)) return;
+            if (Interlocked.Exchange(ref _loaded, 1) == 0) LoadSessions(); var s = server.Settings; if (_app is not null && _ports == (s.IppPort, s.WebPort, s.RemoteManagement ? s.HttpsPort : 0)) return;
             if (_app is not null) { await _app.StopAsync(new CancellationTokenSource(3000).Token); await _app.DisposeAsync(); _app = null; }
             _ports = (s.IppPort, s.WebPort, s.RemoteManagement ? s.HttpsPort : 0); int a = Free(s.IppPort, [8632, 8633, 8634], s.WebPort), b = Free(s.WebPort, [8641, 8642, 8643], a);
             server.PortProblem = a != s.IppPort ? $"Le port {s.IppPort} est utilisé par un autre programme : les imprimantes sont partagées sur le port {a}." : b != s.WebPort ? $"Le port {s.WebPort} est utilisé par un autre programme : la page web est sur le port {b}." : "";
@@ -79,7 +80,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
     static async Task Asset(HttpContext c, string name)
     {
         await using var s = Me.GetManifestResourceStream("site/" + name); if (s is null) { c.Response.StatusCode = 404; return; }
-        c.Response.ContentType = Path.GetExtension(name) switch { ".html" => "text/html; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".png" => "image/png", ".svg" => "image/svg+xml", _ => "application/octet-stream" };
+        c.Response.ContentType = Path.GetExtension(name) switch { ".html" => "text/html; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".png" => "image/png", ".svg" => "image/svg+xml", ".webmanifest" => "application/manifest+json", _ => "application/octet-stream" };
         c.Response.Headers.CacheControl = name.EndsWith(".png") ? "max-age=86400" : "no-cache"; await s.CopyToAsync(c.Response.Body);
     }
 
@@ -92,7 +93,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         if (path.StartsWith("/api/")) { await Api(c, path[5..].Trim('/')); return; }
         if (!HttpMethods.IsGet(c.Request.Method)) { c.Response.StatusCode = 405; return; }
         if (path == "/" || path.StartsWith("/ipp")) { await Asset(c, "index.html"); return; }
-        await Asset(c, path is "/app.js" or "/app.css" or "/gestion.js" or "/icone.svg" ? path[1..] : "?");
+        await Asset(c, path is "/app.js" or "/app.css" or "/gestion.js" or "/reseau.js" or "/manifest.webmanifest" or "/marque.png" ? path[1..] : "?");
     }
 
     static string Ip(HttpContext c) => (c.Connection.RemoteIpAddress is { } a ? a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a : IPAddress.None).ToString();
@@ -103,13 +104,24 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
     bool KnownHost(string h) => IPAddress.TryParse(h.Trim('[', ']'), out _) || h.Equals("localhost", StringComparison.OrdinalIgnoreCase) || h.Equals(server.Mdns.Host, StringComparison.OrdinalIgnoreCase) || h.Split('.')[0].Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Un compte connecte sans chiffrement ne peut pas gerer : son passage aurait pu etre intercepte.</summary>
-    bool CanManage(HttpContext c, Person? p) => p is { Role: not Role.User } && server.Settings.RemoteManagement && (server.Settings.AllowPlainManagement || c.Request.IsHttps && c.Request.Cookies["impses"] is { } t && _sessions.TryGetValue(t, out var s) && s.Encrypted);
+    bool CanManage(HttpContext c, Person? p) => p is { Role: not Role.User } && server.Settings.RemoteManagement && (server.Settings.AllowPlainManagement || c.Request.IsHttps && c.Request.Cookies["impses"] is { } t && _sessions.TryGetValue(Key(t), out var s) && s.Encrypted);
 
     Person? Who(HttpContext c)
     {
-        if (c.Request.Cookies["impses"] is not { Length: > 0 } t || !_sessions.TryGetValue(t, out var s)) return null; if (s.Until < DateTime.UtcNow) { _sessions.TryRemove(t, out _); return null; }
+        if (c.Request.Cookies["impses"] is not { Length: > 0 } t || !_sessions.TryGetValue(Key(t), out var s)) return null; if (s.Until < DateTime.UtcNow) { _sessions.TryRemove(Key(t), out _); return null; }
         return server.Store.FindPerson(s.Person) is { Blocked: false } p ? p : null;
     }
+
+    // Les connexions survivent a un redemarrage ; seule l'empreinte du jeton est ecrite, jamais le jeton.
+    string SessionFile => Path.Combine(server.Store.Folder, "sessions.json"); readonly Lock _sf = new();
+    static string Key(string token) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+    void LoadSessions() { try { if (File.Exists(SessionFile)) foreach (var (k, v) in Json.Read<Dictionary<string, Session>>(File.ReadAllText(SessionFile))) if (v.Until > DateTime.UtcNow) _sessions[k] = v; } catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { } }
+    void SaveSessions()
+    {
+        // Un antivirus peut tenir le fichier un instant : on reessaie, et une connexion n'echoue jamais pour cela.
+        lock (_sf) for (var i = 0; i < 5; i++) try { File.WriteAllText(SessionFile + ".tmp", Json.Write(_sessions.ToArray().ToDictionary())); File.Move(SessionFile + ".tmp", SessionFile, true); return; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(20 << i); }
+    }
+    void Close(string person, string? except = null) { foreach (var s in _sessions.Where(s => s.Value.Person.Equals(person, StringComparison.CurrentCultureIgnoreCase) && s.Key != except)) _sessions.TryRemove(s.Key, out _); SaveSessions(); }
 
     void Throttle(string key) { if (_fails.TryGetValue(key, out var f) && f.n >= 8 && f.until > DateTime.UtcNow) throw new RefusedException("Trop d'essais. Réessayez dans quelques minutes.", "acces"); }
     void Failed(string key) => _fails.AddOrUpdate(key, (1, DateTime.UtcNow.AddMinutes(10)), (_, f) => (f.until < DateTime.UtcNow ? 1 : f.n + 1, DateTime.UtcNow.AddMinutes(10)));
@@ -135,16 +147,23 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 Throttle(ip); var l = await Body<Login>(c); var u = server.Store.FindPerson((l.Name ?? "").Trim());
                 if (u is null || u.PasswordHash.Length == 0 || !Secrets.Verify(l.Password ?? "", u.PasswordHash)) { Failed(ip); throw new RefusedException("Nom ou mot de passe incorrect.", "acces"); } if (u.Blocked) throw new RefusedException("Ce compte est bloqué.", "acces");
                 foreach (var old in _sessions.Where(x => x.Value.Until < DateTime.UtcNow)) _sessions.TryRemove(old.Key, out _);
-                var t = NewToken(); _sessions[t] = new Session(u.Name, DateTime.UtcNow.AddHours(12), c.Request.IsHttps); Cookie(c, "impses", t, TimeSpan.FromHours(12)); await Reply(new ApiResult(true)); return;
+                var t = NewToken(); var life = l.Keep ? TimeSpan.FromDays(30) : TimeSpan.FromHours(12); _sessions[Key(t)] = new Session(u.Name, DateTime.UtcNow + life, c.Request.IsHttps); SaveSessions(); _fails.TryRemove(ip, out _); Cookie(c, "impses", t, life); await Reply(new ApiResult(true)); return;
             }
-            if (p == "logout") { if (c.Request.Cookies["impses"] is { } t) _sessions.TryRemove(t, out _); c.Response.Cookies.Delete("impses"); await Reply(new ApiResult(true)); return; }
+            if (p == "logout") { if (c.Request.Cookies["impses"] is { } t) { _sessions.TryRemove(Key(t), out _); SaveSessions(); } c.Response.Cookies.Delete("impses"); await Reply(new ApiResult(true)); return; }
 
-            bool Own(Job j) => j.OwnerToken.Length > 0 && j.OwnerToken == owner || who is not null && j.User.Equals(who.Name, StringComparison.CurrentCultureIgnoreCase) && j.Source == "web"; bool Mine(Job j) => Own(j) || j.Source == "reseau" && j.SourceAddress == ip;
+            if (p == "password" && !get)
+            {
+                if (who is null) throw new RefusedException("Connectez-vous d'abord.", "acces"); Throttle(ip); var l = await Body<Login>(c); if (!Secrets.Verify(l.Password ?? "", who.PasswordHash)) { Failed(ip); throw new RefusedException("Le mot de passe actuel est incorrect.", "acces"); } var min = who.Role == Role.User ? 6 : 10; if ((l.New ?? "").Length < min) throw new RefusedException($"Le nouveau mot de passe doit avoir au moins {min} caractères.");
+                server.Store.SavePerson(who with { PasswordHash = Secrets.Hash(l.New!) }); Close(who.Name, Key(c.Request.Cookies["impses"]!)); await Reply(new ApiResult(true, "Mot de passe changé. Les autres appareils sont déconnectés.")); return;
+            }
+
+            bool Own(Job j) => j.OwnerToken.Length > 0 && j.OwnerToken == owner || who is not null && j.User.Equals(who.Name, StringComparison.CurrentCultureIgnoreCase) && j.Source == "web" || j.Hold == HoldReason.Draft && j.Source == "reseau" && j.SourceAddress == ip; bool Mine(Job j) => Own(j) || j.Source == "reseau" && j.SourceAddress == ip;
             object View(Job j) => new { j.Id, j.Name, j.User, j.State, j.StateText, j.Pages, j.Kind, draft = j.Hold == HoldReason.Draft && !j.Finalized, options = j.Options, copies = j.Options.Copies, j.ColorPages, j.PrinterName, j.ChoiceText, j.PagesPrinted, j.Created, j.Finished, needsPin = j.HasPin, scheduled = j.State == JobState.Queued && j.NotBefore > DateTime.UtcNow, canRelease = j.Hold != HoldReason.Draft && j.State == JobState.Held && j.Hold is HoldReason.Pin or HoldReason.Release, canCancel = !j.Finalized, preview = j.HasPreview && Own(j) && !j.HasPin, impressions = j.Impressions };
             var parts = p.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
             if (p == "state")
             {
+                if (!needCode && s.WebRequireLogin && who is null) { await Reply(new { server = s.ServerName, needLogin = true, secure = c.Request.IsHttps, httpsPort = HttpsPort }); return; }
                 if (needCode) { await Reply(new { server = s.ServerName, needCode = true, secure = c.Request.IsHttps, httpsPort = HttpsPort }); return; }
                 var act = server.Active(); var queues = ipp.Queues();
                 await Reply(new
@@ -159,7 +178,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
                 });
                 return;
             }
-            if (needCode) throw new RefusedException("Entrez d'abord le code d'accès.", "acces");
+            if (needCode) throw new RefusedException("Entrez d'abord le code d'accès.", "acces"); if (s.WebRequireLogin && who is null) throw new RefusedException("Connectez-vous d'abord.", "acces");
 
             if (parts is ["admin", .. var rest])
             {
@@ -226,7 +245,7 @@ public sealed class PublicSite(PrintServer server, IppServer ipp)
         catch (OperationCanceledException) { }
     }
 
-    sealed record Login(string? Name, string? Password);
+    sealed record Login(string? Name, string? Password, bool Keep = false, string? New = null);
     static async Task<T> Body<T>(HttpContext c)
     {
         if (c.Request.ContentLength is null or > 20000) throw new RefusedException("Demande illisible."); using var r = new StreamReader(c.Request.Body); return Json.Read<T>(await r.ReadToEndAsync());

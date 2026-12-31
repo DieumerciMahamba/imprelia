@@ -40,6 +40,24 @@ public static class WebTests
     [Test("dossier surveillé : un PDF déposé s'imprime")]
     public static async Task Watched() { var w = Runner.Temp("surveille"); await using var l = await Lab.Start(s => { s.WatchFolder = w; s.WatchFolderEnabled = true; }, new SimPrinter("P")); Samples.Pdf(w, 1, name: "facture.pdf"); await Check.Until(() => l.Sims[0].Done == 1, "sorti", 30); Check.True(File.Exists(Path.Combine(w, "Imprimés", "facture.pdf")), "rangé"); }
 
+    [Test("imprimante Aperçu : le document attend ses réglages, l'application croit avoir fini")]
+    public static async Task PreviewQueue()
+    {
+        await using var l = await Lab.Start(null, new SimPrinter("P")); var id = await l.Send(Samples.Pdf(l.Folder, 3), path: Ipp.IppServer.PreviewPath); await l.Wait(id, JobState.Held); Check.Equal(HoldReason.Draft, l.J(id).Hold, "attend les réglages"); Check.Equal(0, l.Sims[0].Jobs.Count, "rien imprimé");
+        using var h = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{l.S.WebPort}/api/") }; h.DefaultRequestHeaders.Add("X-Imprelia", "1"); var st = await h.GetStringAsync("state"); Check.True(st.Contains("\"draft\":true"), "visible sur la page : " + st[..Math.Min(300, st.Length)]);
+        Check.True((await h.GetByteArrayAsync($"jobs/{id}/preview?page=2")).Length > 1000, "aperçu"); Check.True((await h.PostAsync($"jobs/{id}/start", J("{\"options\":{\"copies\":2}}"))).IsSuccessStatusCode, "lancé"); await l.Wait(id, JobState.Completed); Check.Equal(2, l.Sims[0].Jobs.Single().Copies, "copies");
+    }
+
+    [Test("connexion : reste ouverte après un redémarrage, mot de passe changé, compte exigé")]
+    public static async Task Sessions()
+    {
+        await using var l = await Lab.Start(s => s.WebRequireLogin = true, new SimPrinter("P")); l.S.Store.SavePerson(new Person { Name = "Awa", PasswordHash = Secrets.Hash("ancien-mot") }); var u = new Uri($"http://127.0.0.1:{l.S.WebPort}/api/");
+        HttpClient New() { var h = new HttpClient(new HttpClientHandler { CookieContainer = new CookieContainer() }) { BaseAddress = u }; h.DefaultRequestHeaders.Add("X-Imprelia", "1"); return h; } var a = New(); var b = New();
+        Check.True((await a.GetStringAsync("state")).Contains("\"needLogin\":true"), "compte exigé"); Check.True(!(await a.PostAsync("print?name=x.txt", new StringContent("x"))).IsSuccessStatusCode, "refus sans compte");
+        foreach (var h in new[] { a, b }) Check.True((await h.PostAsync("login", J("{\"name\":\"Awa\",\"password\":\"ancien-mot\",\"keep\":true}"))).IsSuccessStatusCode, "connexion"); var file = File.ReadAllText(Path.Combine(l.S.Store.Folder, "sessions.json")); Check.True(file.Contains("Awa"), "connexion gardée");
+        Check.True(!(await a.PostAsync("password", J("{\"password\":\"faux\",\"new\":\"nouveau-mot\"}"))).IsSuccessStatusCode, "ancien mot exigé"); Check.True((await a.PostAsync("password", J("{\"password\":\"ancien-mot\",\"new\":\"nouveau-mot\"}"))).IsSuccessStatusCode, "changé"); Check.True((await a.GetStringAsync("state")).Contains("\"me\":\"Awa\""), "cet appareil reste connecté"); Check.True((await b.GetStringAsync("state")).Contains("needLogin"), "les autres sont déconnectés");
+    }
+
     [Test("gestion à distance : chiffrée, limitée au rôle")]
     public static async Task Remote()
     {

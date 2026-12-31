@@ -178,6 +178,7 @@ public sealed class PrintServer : IAsyncDisposable
     {
         string? bad = s.ServerName.Trim().Length is 0 or > 40 ? "Donnez un nom au serveur (40 caractères au plus)."
             : s.SmartPrinterName.Trim().Length is 0 or > 50 ? "Donnez un nom à l'imprimante intelligente (50 caractères au plus)."
+            : s.EnablePreviewPrinter && (s.PreviewPrinterName.Trim().Length is 0 or > 50 || s.PreviewPrinterName.Trim() == s.SmartPrinterName.Trim() || s.PreviewPrinterName.Trim() == s.SecurePrinterName.Trim()) ? "L'imprimante d'aperçu doit avoir son propre nom."
             : s.EnableSecurePrinter && (s.SecurePrinterName.Trim().Length is 0 or > 50 || s.SecurePrinterName.Trim() == s.SmartPrinterName.Trim()) ? "L'imprimante à retrait doit avoir un autre nom que la première."
             : s.IppPort is < 1 or > 65535 || s.WebPort is < 1 or > 65535 || s.IppPort == s.WebPort ? "Les deux ports doivent être différents, entre 1 et 65535."
             : s.WatchFolderEnabled && !Path.IsPathFullyQualified(s.WatchFolder) ? "Choisissez le dossier surveillé."
@@ -189,7 +190,7 @@ public sealed class PrintServer : IAsyncDisposable
         s.KeepDocumentsDays = Math.Clamp(s.KeepDocumentsDays, 0, 365); s.KeepHistoryDays = Math.Clamp(s.KeepHistoryDays, 7, 3650); s.HeldJobHours = Math.Clamp(s.HeldJobHours, 1, 24 * 30);
         s.ScanMinutes = Math.Clamp(s.ScanMinutes, 2, 1440); s.MonthlyQuota = Math.Max(0, s.MonthlyQuota); s.MaxPagesPerJob = Math.Max(0, s.MaxPagesPerJob);
         foreach (var g in s.Groups) { g.Name = g.Name.Trim(); if (g.Id.Length == 0) g.Id = Guid.NewGuid().ToString("N")[..8]; }
-        s.ServerName = s.ServerName.Trim(); s.SmartPrinterName = s.SmartPrinterName.Trim(); s.SecurePrinterName = s.SecurePrinterName.Trim();
+        s.ServerName = s.ServerName.Trim(); s.SmartPrinterName = s.SmartPrinterName.Trim(); s.SecurePrinterName = s.SecurePrinterName.Trim(); s.PreviewPrinterName = s.PreviewPrinterName.Trim();
     }
 
     // ================================================================= reception

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Imprelia</AssemblyName>
+    <RootNamespace>Imprelia.App</RootNamespace>
+    <ApplicationIcon>..\Shared\imprelia.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+    <EmbeddedResource Include="..\Shared\imprelia.ico" LogicalName="imprelia.ico" />
+    <EmbeddedResource Include="..\Imprelia.Core\Web\site\marque.png" LogicalName="marque.png" />
+    <EmbeddedResource Include="..\Imprelia.Core\Web\site\icone-512.png" LogicalName="logo.png" />
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Include="System.Net.Http" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+</Project>

@@ -34,7 +34,7 @@ sealed class Lab : IAsyncDisposable
         await using var f = File.OpenRead(file); var r = await c.SendAsync(q, f); if (r.Code >= 0x400) throw new IppStatusException(r.Code, r.Attr("status-message")?.Str ?? ""); return r.Attr("job-id")!.Int!.Value;
     }
     public Job J(long id) => S.Find(id)!;
-    public Task Wait(long id, JobState st, int s = 30) => Check.Until(() => J(id).State == st, $"travail {id} {st} (il est {J(id).State} : {J(id).StateText})", s);
+    public Task Wait(long id, JobState st, int s = 60) => Check.Until(() => J(id).State == st, $"travail {id} {st} (il est {J(id).State} : {J(id).StateText})", s);
     public async ValueTask DisposeAsync() { await Host.DisposeAsync(); foreach (var s in Sims) await s.DisposeAsync(); try { Directory.Delete(Folder, true); } catch { } }
 }
 

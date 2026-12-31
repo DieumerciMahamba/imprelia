@@ -16,10 +16,10 @@ namespace Imprelia.Ipp;
 /// </summary>
 public sealed class IppServer(PrintServer server)
 {
-    public const string SmartPath = "ipp/print", SecurePath = "ipp/print/retrait";
+    public const string SmartPath = "ipp/print", SecurePath = "ipp/print/retrait", PreviewPath = "ipp/print/apercu";
     readonly DateTime _up = DateTime.UtcNow;
 
-    public sealed record Queue(string Path, string Name, string Location, bool Color, bool Duplex, List<string> Media, string DefaultMedia, string Target, bool Secure, List<PrinterConfig> Behind, Guid Uuid, int Ppm, int MaxDpi);
+    public sealed record Queue(string Path, string Name, string Location, bool Color, bool Duplex, List<string> Media, string DefaultMedia, string Target, bool Secure, List<PrinterConfig> Behind, Guid Uuid, int Ppm, int MaxDpi) { public bool Preview => Path == PreviewPath; }
 
     static Guid UuidOf(string s) => new(MD5.HashData(Encoding.UTF8.GetBytes("imprelia:" + s)));
 
@@ -36,6 +36,7 @@ public sealed class IppServer(PrintServer server)
         }
         l.Add(Make(SmartPath, s.SmartPrinterName, s.ServerName, pool, "", false));
         if (s.EnableSecurePrinter) l.Add(Make(SecurePath, s.SecurePrinterName, s.ServerName, pool, "", true));
+        if (s.EnablePreviewPrinter) l.Add(Make(PreviewPath, s.PreviewPrinterName, s.ServerName, pool, "", false));
         foreach (var gr in s.Groups)
         {
             var b = gr.Printers.Count == 0 ? pool : all.Where(p => gr.Printers.Contains(p.Id)).ToList(); var made = Make($"{SmartPath}/g-{gr.Id}", gr.Name, s.ServerName, b, PrinterGroup.Prefix + gr.Id, false);
@@ -57,7 +58,7 @@ public sealed class IppServer(PrintServer server)
 
     public IEnumerable<MdnsService> Services()
     {
-        foreach (var q in Queues())
+        foreach (var q in Queues().Where(q => !q.Preview || server.Settings.SharePreviewPrinter))
         {
             var big = q.Media.Any(m => m.Contains("a3") || m.Contains("ledger"));
             yield return new MdnsService(q.Name, Mdns.Ipp, ["_universal", "_print"], server.IppPort, new Dictionary<string, string>
@@ -156,7 +157,7 @@ public sealed class IppServer(PrintServer server)
         if (user.ToLowerInvariant() is "" or "mobile" or "anonymous" or "android" or "guest" or "nobody" or "unknown") user = $"Appareil {addr}";
         string? pin = null; if (q.Attr("job-password")?.Values is [byte[] { Length: > 0 } pw] && (q.Attr("job-password-encryption")?.Str ?? "none") == "none") pin = Encoding.UTF8.GetString(pw);
         var name = o["job-name"]?.Str ?? ""; if (name.Length == 0) name = o["document-name"]?.Str ?? "Document";
-        return server.Create(name, user, "reseau", addr, queue.Target, opt, pin, "", queue.Secure ? HoldReason.Release : HoldReason.None);
+        return server.Create(name, user, "reseau", addr, queue.Target, opt, pin, "", queue.Secure ? HoldReason.Release : queue.Preview ? HoldReason.Draft : HoldReason.None);
     }
 
     static JobOptions Options(IppMessage q)
@@ -182,7 +183,9 @@ public sealed class IppServer(PrintServer server)
 
     static (int state, string reason) StateOf(Job j) => j.State switch
     {
-        JobState.Receiving => (3, "job-incoming"), JobState.Analyzing => (3, "job-interpreting"), JobState.Queued => (3, "job-queued"), JobState.Held => (4, j.Hold is HoldReason.Pin or HoldReason.Release ? "job-held-until-specified" : "job-held-by-service"),
+        JobState.Receiving => (3, "job-incoming"), JobState.Analyzing => (3, "job-interpreting"), JobState.Queued => (3, "job-queued"),
+        // Vu de l'application, un document en cours de reglage est deja sorti : sinon Windows bloquerait les suivants.
+        JobState.Held when j.Hold == HoldReason.Draft => (9, "job-completed-successfully"), JobState.Held => (4, j.Hold is HoldReason.Pin or HoldReason.Release ? "job-held-until-specified" : "job-held-by-service"),
         JobState.Processing or JobState.Printing => (5, "job-printing"), JobState.Attention => (6, "printer-stopped"), JobState.Completed => (9, "job-completed-successfully"), JobState.Canceled => (7, "job-canceled-by-user"), _ => (8, "aborted-by-system")
     };
 
@@ -224,7 +227,7 @@ public sealed class IppServer(PrintServer server)
         Add("identify-actions-default", Tag.Keyword, "display"); Add("identify-actions-supported", Tag.Keyword, "display"); Many("printer-get-attributes-supported", Tag.Keyword, ["document-format"]);
         Many("job-creation-attributes-supported", Tag.Keyword, ["copies", "finishings", "number-up", "media", "media-col", "orientation-requested", "output-bin", "page-ranges", "print-color-mode", "print-quality", "print-scaling", "printer-resolution", "sides", "job-password", "job-password-encryption", "ipp-attribute-fidelity", "job-name"]);
         Add("job-password-supported", Tag.Integer, 32); Add("job-password-encryption-supported", Tag.Keyword, "none"); Add("job-password-repertoire-configured", Tag.Keyword, "iana_utf-8_any"); Add("job-password-repertoire-supported", Tag.Keyword, "iana_utf-8_any");
-        Add("copies-default", Tag.Integer, 1); Add("copies-supported", Tag.Range, new IppRange(1, 99)); Add("page-ranges-supported", Tag.Boolean, true); Add("number-up-default", Tag.Integer, 1); Add("number-up-supported", Tag.Integer, 1); Add("finishings-default", Tag.Enum, 3); Add("finishings-supported", Tag.Enum, 3); Add("orientation-requested-default", Tag.NoValue, ""); Add("orientation-requested-supported", Tag.Enum, 3, 4, 5, 6); Add("output-bin-default", Tag.Keyword, "face-down"); Add("output-bin-supported", Tag.Keyword, "face-down");
+        Add("copies-default", Tag.Integer, 1); Add("copies-supported", Tag.Range, new IppRange(1, 99)); Add("page-ranges-supported", Tag.Boolean, true); Add("finishings-default", Tag.Enum, 3); Add("finishings-supported", Tag.Enum, 3); Add("orientation-requested-default", Tag.NoValue, ""); Add("orientation-requested-supported", Tag.Enum, 3, 4, 5, 6); Add("output-bin-default", Tag.Keyword, "face-down"); Add("output-bin-supported", Tag.Keyword, "face-down");
         Add("sides-default", Tag.Keyword, "one-sided"); Many("sides-supported", Tag.Keyword, u.Duplex ? ["one-sided", "two-sided-long-edge", "two-sided-short-edge"] : ["one-sided"]);
         Add("color-supported", Tag.Boolean, u.Color); Many("print-color-mode-supported", Tag.Keyword, u.Color ? ["auto", "color", "monochrome"] : ["auto", "monochrome"]); Add("print-color-mode-default", Tag.Keyword, "auto");
         Add("number-up-default", Tag.Integer, 1); Add("number-up-supported", Tag.Integer, 1, 2, 4, 6, 9, 16);
