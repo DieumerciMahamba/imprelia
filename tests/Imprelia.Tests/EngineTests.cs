@@ -73,6 +73,12 @@ public static class EngineTests
     }
 
     [Test("imprimante éteinte pendant l'attente : bascule")]
+    public static async Task Statistics()
+    {
+        await using var l = await Lab.Start(null, new SimPrinter("Seule")); var id = await l.Send(Samples.Pdf(l.Folder, 3)); await Check.Until(() => l.J(id).State == JobState.Completed, "imprimé");
+        var x = l.S.Store.Stats(); Check.Equal(3, x.PagesToday, "faces du jour"); Check.Equal(3, x.Days.Single(d => d.Day == DateTime.Now.ToString("yyyy-MM-dd")).Pages, "graphique du jour"); Check.Equal(3, l.S.Snapshot().PagesMonth, "faces du mois dans l'accueil");
+    }
+
     public static async Task PowerCut()
     {
         await using var l = await Lab.Start(null, new SimPrinter("Première") { PageMs = 4000 }, new SimPrinter("Seconde")); l.S.Printers.Save(l.S.Printers.All.First(p => p.Name == "Première") with { Priority = 5 });

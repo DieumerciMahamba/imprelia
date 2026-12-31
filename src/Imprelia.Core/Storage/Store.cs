@@ -172,8 +172,10 @@ public sealed class Store : IDisposable
         s.PagesMonth = I(m[0]); s.JobsMonth = I(m[1]); s.CostMonth = D(m[2]); s.Rerouted = I(m[3]);
         s.FailedMonth = I(_db.Query("SELECT COUNT(*) FROM jobs WHERE state=? AND finished>=?", (int)JobState.Failed, Ms(Month))[0][0]);
         var from = Today.AddDays(-29);
-        var days = _db.Query("SELECT date(finished/1000,'unixepoch','localtime'),SUM(impressions),SUM(color),COUNT(*),SUM(cost) FROM jobs WHERE state=? AND finished>=? GROUP BY 1", (int)JobState.Completed, Ms(from))
-            .ToDictionary(r => (string)r[0]!, r => new DayStat((string)r[0]!, I(r[1]), I(r[2]), I(r[3]), D(r[4])));
+        // Le jour local est calcule ici : le SQLite de Windows ne sait pas toujours convertir l'heure (il rend alors NULL).
+        var days = _db.Query("SELECT finished/900000,SUM(impressions),SUM(color),COUNT(*),SUM(cost) FROM jobs WHERE state=? AND finished>=? GROUP BY 1", (int)JobState.Completed, Ms(from))
+            .GroupBy(r => DateTimeOffset.FromUnixTimeMilliseconds((long)r[0]! * 900000).LocalDateTime.ToString("yyyy-MM-dd"))
+            .ToDictionary(g => g.Key, g => new DayStat(g.Key, g.Sum(r => I(r[1])), g.Sum(r => I(r[2])), g.Sum(r => I(r[3])), g.Sum(r => D(r[4]))));
         for (var i = 0; i < 30; i++) { var k = from.AddDays(i).ToString("yyyy-MM-dd"); s.Days.Add(days.GetValueOrDefault(k) ?? new DayStat(k, 0, 0, 0, 0)); }
         List<NamedStat> By(string col) => _db.Query($"SELECT {col},SUM(impressions),COUNT(*),SUM(cost) FROM jobs WHERE state=? AND finished>=? GROUP BY 1 ORDER BY 2 DESC LIMIT 10", (int)JobState.Completed, Ms(Month))
             .Select(r => new NamedStat(r[0] as string ?? "", I(r[1]), I(r[2]), D(r[3]))).ToList();

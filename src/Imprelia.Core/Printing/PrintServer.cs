@@ -475,7 +475,7 @@ public sealed class PrintServer : IAsyncDisposable
                     blocked ??= DateTime.UtcNow; var waited = DateTime.UtcNow - blocked.Value;
                     if (j.State != JobState.Attention) Text(j, $"{p.Name} : {why.ToLowerInvariant()}");
                     if (waited.TotalSeconds < Settings.FailoverDelaySeconds) break;
-                    if (j.PagesPrinted > 0 || t.State == TrackState.Unreachable && p.Backend == "ipp" && j.State == JobState.Printing && seen) { if (await Partial(j, p, b, why)) return; break; }
+                    if (j.PagesPrinted > 0 || t.State == TrackState.Unreachable && p.Backend == "ipp" && j.State == JobState.Printing) { if (await Partial(j, p, b, why)) return; break; }
                     if (!HasAlternative(j, p.Id)) break;
                     if (await b.Cancel(p, j, ct) || t.State == TrackState.Unreachable) { Printers.Failed(p.Id); Retry(j, p, why, true); return; }
                     break;

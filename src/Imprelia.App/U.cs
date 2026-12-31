@@ -41,7 +41,7 @@ public static class U
     /// <summary>Colonnes : "auto", "*" ou "2*", separees par des espaces.</summary>
     public static Grid Cols(string def, params UIElement?[] k)
     {
-        var g = new Grid(); foreach (var d in def.Split(' ')) g.ColumnDefinitions.Add(new() { Width = (GridLength)new GridLengthConverter().ConvertFromString(d)! }); for (var i = 0; i < k.Length; i++) if (k[i] is { } e) g.Children.Add(e.At(i)); return g;
+        var g = new Grid(); foreach (var d in def.Split(' ')) g.ColumnDefinitions.Add(new() { Width = (GridLength)new GridLengthConverter().ConvertFromInvariantString(d)! }); for (var i = 0; i < k.Length; i++) if (k[i] is { } e) g.Children.Add(e.At(i)); return g;
     }
     /// <summary>Champs repartis en colonnes qui s'adaptent a la largeur.</summary>
     public static Panel Fields(params UIElement?[] k) => new Flow().With(p => { foreach (var e in k) if (e is not null) p.Children.Add(e); });
@@ -53,7 +53,7 @@ public static class U
     {
         var b = new Button { Content = glyph.Length > 0 ? H(8, Glyph(glyph, 15, main ? "TextOnAccentFillColorPrimaryBrush" : Ink), label.Length > 0 ? new TextBlock { Text = label } : null) : label, Padding = label.Length > 0 ? new(14, 7, 14, 7) : new(9, 7, 9, 7), VerticalAlignment = VerticalAlignment.Center }; if (main) b.SetResourceReference(FrameworkElement.StyleProperty, "AccentButtonStyle"); b.Click += (_, _) => go(); if (label.Length > 0) System.Windows.Automation.AutomationProperties.SetName(b, label); return b;
     }
-    public static Button B(string label, Func<Task> go, bool main = false, string glyph = "") { Button b = null!; return b = B(label, async () => { b.IsEnabled = false; try { await go(); } catch (Exception e) when (e is ApiException or IOException or UnauthorizedAccessException) { Main.Toast(e.Message, true); } finally { b.IsEnabled = true; } }, main, glyph); }
+    public static Button B(string label, Func<Task> go, bool main = false, string glyph = "") { Button b = null!; async void Run() { b.IsEnabled = false; try { await go(); } catch (Exception e) when (e is ApiException or IOException or UnauthorizedAccessException) { Main.Toast(e.Message, true); } finally { b.IsEnabled = true; } } return b = B(label, (Action)Run, main, glyph); }
     public static Button Tip(this Button b, string t) { b.ToolTip = t; System.Windows.Automation.AutomationProperties.SetName(b, t); return b; }
 
     public static StackPanel F(string label, UIElement c) { var t = T(label, 13, false, Soft); if (c is FrameworkElement f) { f.Margin = new(0, 5, 0, 0); System.Windows.Automation.AutomationProperties.SetName(f, label); } return V(0, t, c); }
@@ -91,7 +91,7 @@ public static class U
     public static FrameworkElement Kind(string k, double h = 38)
     {
         var (t, c) = Kinds.GetValueOrDefault(k, Kinds["page"]); var g = new Canvas { Width = 32, Height = 40 };
-        g.Children.Add(new Path { Data = Geometry.Parse("M4,1 H20 L29,10 V37 A2,2 0 0 1 27,39 H4 A2,2 0 0 1 2,37 V3 A2,2 0 0 1 4,1 Z"), Fill = Brushes.White, Stroke = Hex("#C3CAD3") }); g.Children.Add(new Path { Data = Geometry.Parse("M20,1 V8 A2,2 0 0 0 22,10 H29 Z"), Fill = Hex("#DFE5EB") }); g.Children.Add(new Rectangle { Width = 27, Height = 12, Fill = Hex(c) }.With(r => { Canvas.SetLeft(r, 2); Canvas.SetTop(r, 20); }));
+        g.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M4,1 H20 L29,10 V37 A2,2 0 0 1 27,39 H4 A2,2 0 0 1 2,37 V3 A2,2 0 0 1 4,1 Z"), Fill = Brushes.White, Stroke = Hex("#C3CAD3") }); g.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M20,1 V8 A2,2 0 0 0 22,10 H29 Z"), Fill = Hex("#DFE5EB") }); g.Children.Add(new Rectangle { Width = 27, Height = 12, Fill = Hex(c) }.With(r => { Canvas.SetLeft(r, 2); Canvas.SetTop(r, 20); }));
         g.Children.Add(new TextBlock { Text = t, Width = 27, TextAlignment = TextAlignment.Center, FontSize = t.Length > 3 ? 7.6 : 9, FontWeight = FontWeights.Bold, Foreground = Brushes.White }.With(x => { Canvas.SetLeft(x, 2); Canvas.SetTop(x, t.Length > 3 ? 20.6 : 19.6); })); return new Viewbox { Height = h, Width = h * .8, Child = g, VerticalAlignment = VerticalAlignment.Center, ToolTip = t };
     }
 
